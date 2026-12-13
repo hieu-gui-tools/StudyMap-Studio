@@ -22,12 +22,14 @@ class LessonMergeEngineTest {
         note: String = "",
         status: LessonStatus = LessonStatus.STUDYING,
         isFavorite: Boolean = true,
+        outlineTitle: String = "Đề cương Tim - Hô hấp",
     ): LessonRecord {
         val doc = MindmapDocument(
             schemaVersion = "1.0",
             title = title,
             description = "Mô tả",
             subject = subject,
+            outlineTitle = outlineTitle,
             root = MindmapNode(
                 id = "r_$id",
                 title = title,
@@ -42,6 +44,7 @@ class LessonMergeEngineTest {
             id = id,
             title = title,
             subject = subject,
+            outlineTitle = outlineTitle,
             description = "Mô tả",
             status = status,
             isFavorite = isFavorite,
