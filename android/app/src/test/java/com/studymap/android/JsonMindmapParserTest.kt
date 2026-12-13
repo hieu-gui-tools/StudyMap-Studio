@@ -1,0 +1,124 @@
+package com.studymap.android
+
+import com.studymap.android.data.JsonMindmapParser
+import com.studymap.android.model.MindmapDocument
+import com.studymap.android.model.MindmapNode
+import com.studymap.android.model.SourceRefItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JsonMindmapParserTest {
+
+    @Test
+    fun parseSchemaV1_withVietnameseCodeFencesAndMixedSourceRefs() {
+        val raw = """
+            ```json
+            {
+              "schema_version": "1.0",
+              "title": "Sinh lý hô hấp",
+              "description": "Đề cương ôn tập cuối kỳ",
+              "root": {
+                "id": "root",
+                "title": "Sinh lý hô hấp",
+                "summary": "Quá trình trao đổi khí",
+                "detail": "Bao gồm thông khí và khuếch tán.",
+                "keywords": ["hô hấp", "thông khí"],
+                "source_refs": [
+                  "Giáo trình Sinh lý học tr. 42",
+                  {"file": "sinh_ly.pdf", "page": 43, "title": "Thông khí phổi"}
+                ],
+                "children": [
+                  {
+                    "id": "n1",
+                    "title": "Thông khí phổi",
+                    "summary": "Hít vào và thở ra",
+                    "children": []
+                  }
+                ]
+              }
+            }
+            ```
+        """.trimIndent()
+
+        val result = JsonMindmapParser.parseImportPayload(raw)
+        assertEquals(1, result.documents.size)
+        val doc = result.documents.first()
+        assertEquals("Sinh lý hô hấp", doc.title)
+        assertEquals("Đề cương ôn tập cuối kỳ", doc.description)
+        assertEquals(2, doc.root.sourceRefs.size)
+        assertEquals("Giáo trình Sinh lý học tr. 42", doc.root.sourceRefs[0].title)
+        assertEquals(43, doc.root.sourceRefs[1].page)
+        assertEquals(1, doc.root.children.size)
+        assertEquals("Thông khí phổi", doc.root.children[0].title)
+    }
+
+    @Test
+    fun parseImportPayload_repairsDuplicateIdsAndHandlesArrays() {
+        val raw = """
+            [
+              {
+                "title": "Bài 1",
+                "root": {
+                  "id": "dup",
+                  "title": "Chủ đề 1",
+                  "children": [
+                    {"id": "dup", "title": "Nhánh A", "children": []},
+                    {"id": "", "title": "Nhánh B", "children": []}
+                  ]
+                }
+              },
+              {
+                "title": "Bài 2",
+                "root": {
+                  "id": "root2",
+                  "title": "Chủ đề 2",
+                  "children": []
+                }
+              }
+            ]
+        """.trimIndent()
+
+        val result = JsonMindmapParser.parseImportPayload(raw)
+        assertEquals(2, result.documents.size)
+        val firstRoot = result.documents[0].root
+        val ids = listOf(firstRoot.id) + firstRoot.children.map { it.id }
+        assertEquals(3, ids.toSet().size)
+        assertTrue(ids.all { it.isNotBlank() })
+    }
+
+    @Test
+    fun serializeToSchemaJson_roundTripsCleanly() {
+        val original = MindmapDocument(
+            schemaVersion = "1.0",
+            title = "Giải phẫu tim",
+            description = "Cấu tạo buồng tim",
+            root = MindmapNode(
+                id = "root",
+                title = "Giải phẫu tim",
+                summary = "4 buồng tim",
+                detail = "Tâm nhĩ và tâm thất",
+                keywords = listOf("tim", "van tim"),
+                sourceRefs = listOf(SourceRefItem(file = "giai_phau.pdf", page = 12, title = "Tim")),
+                notes = "Chú ý van hai lá",
+                children = listOf(
+                    MindmapNode(id = "c1", title = "Tâm nhĩ phải"),
+                    MindmapNode(id = "c2", title = "Tâm thất trái"),
+                ),
+            ),
+        )
+
+        val json = JsonMindmapParser.serializeToSchemaJson(original)
+        val reparsed = JsonMindmapParser.parseImportPayload(json).documents.single()
+        assertEquals(original.title, reparsed.title)
+        assertEquals(2, reparsed.root.children.size)
+        assertEquals("Chú ý van hai lá", reparsed.root.notes)
+        assertEquals("giai_phau.pdf", reparsed.root.sourceRefs.single().file)
+    }
+
+    @Test
+    fun normalizeVietnamese_foldsDiacriticsForSearch() {
+        assertEquals("sinh ly ho hap", JsonMindmapParser.normalizeVietnamese("Sinh lý Hô Hấp"))
+        assertEquals("de cuong on tap", JsonMindmapParser.normalizeVietnamese("Đề cương ôn tập"))
+    }
+}

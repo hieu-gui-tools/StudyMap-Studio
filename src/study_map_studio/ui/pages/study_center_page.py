@@ -1,0 +1,438 @@
+"""Study Center Page: Progressive Study Mode, Hide & Reveal, Active Recall, Self-Rating & Notes."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from study_map_studio.mindmap.canvas import MindmapCanvasView
+from study_map_studio.mindmap.engine import MindmapDocumentController
+from study_map_studio.mindmap.scene import MindmapScene
+from study_map_studio.ui.context import AppContext
+from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
+from study_map_studio.ui.widgets.page_header import PageHeaderBar
+
+
+class StudyCenterPage(QWidget):
+    """Interactive Mindmap Study Mode + Notes & Bookmarks hub."""
+
+    open_search_requested = Signal()
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._ctx = ctx
+        self.setObjectName("studyCenterPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        self.controller = MindmapDocumentController(self)
+        self.scene = MindmapScene(self.controller, self)
+        self.canvas = MindmapCanvasView(self.scene, self)
+
+        self._session_id: str | None = None
+        self._elapsed_seconds = 0
+        self._nodes_reviewed = 0
+        self._masked_ids: set[str] = set()
+        self._ratings: dict[str, str] = {}
+        self._study_timer = QTimer(self)
+        self._study_timer.setInterval(1000)
+        self._study_timer.timeout.connect(self._tick_timer)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(10)
+
+        self.header = PageHeaderBar(
+            title="Trung Tâm Học Tập & Tự Kiểm Tra (Active Recall)",
+            subtitle="Học từng tầng, từng nhánh, Hide && Reveal và tự đánh giá mức độ ghi nhớ.",
+            breadcrumb="StudyMap Studio  ›  Trung tâm Học tập",
+        )
+        self.header.search_requested.connect(self.open_search_requested.emit)
+        outer.addWidget(self.header)
+
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+
+        # --- Tab 1: Interactive Mindmap Study Mode ---
+        study_tab = QWidget()
+        st_lay = QVBoxLayout(study_tab)
+        st_lay.setContentsMargins(10, 10, 10, 10)
+        st_lay.setSpacing(8)
+
+        ctrl_card = QFrame()
+        ctrl_card.setObjectName("SubCard")
+        c_lay = QHBoxLayout(ctrl_card)
+        c_lay.setContentsMargins(10, 8, 10, 8)
+        c_lay.setSpacing(8)
+
+        c_lay.addWidget(QLabel("Mindmap:"))
+        self.mm_combo = QComboBox()
+        self.mm_combo.setMinimumWidth(220)
+        self.mm_combo.currentIndexChanged.connect(lambda _i: self._load_selected_mindmap())
+        c_lay.addWidget(self.mm_combo, 1)
+
+        c_lay.addWidget(QLabel("Chế độ học:"))
+        self.mode_combo = QComboBox()
+        for k, lbl in (
+            ("progressive", "Mở rộng từng tầng (Progressive)"),
+            ("hide_reveal", "Ẩn và Lộ ý (Hide && Reveal)"),
+            ("active_recall", "Gợi nhớ chủ động (Active Recall)"),
+            ("one_branch", "Tập trung từng nhánh (One Branch)"),
+            ("one_level", "Từng cấp độ (One Level)"),
+            ("focus", "Chế độ Tập trung (Focus Mode)"),
+        ):
+            self.mode_combo.addItem(lbl, k)
+        self.mode_combo.currentIndexChanged.connect(lambda _i: self._apply_study_mode())
+        c_lay.addWidget(self.mode_combo)
+
+        self.branch_combo = QComboBox()
+        self.branch_combo.setVisible(False)
+        self.branch_combo.currentIndexChanged.connect(lambda _i: self._apply_one_branch())
+        c_lay.addWidget(self.branch_combo)
+
+        self.timer_lbl = QLabel("⏱ 00:00")
+        self.timer_lbl.setObjectName("badgePill")
+        c_lay.addWidget(self.timer_lbl)
+
+        self.session_btn = QPushButton("▶ Bắt đầu phiên học")
+        self.session_btn.setObjectName("primaryBtn")
+        self.session_btn.clicked.connect(self._toggle_session)
+        c_lay.addWidget(self.session_btn)
+        st_lay.addWidget(ctrl_card)
+
+        # Study Canvas + Recall Right Bar
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(self.canvas)
+
+        recall_card = QFrame()
+        recall_card.setObjectName("SectionCard")
+        recall_card.setMinimumWidth(290)
+        recall_card.setMaximumWidth(370)
+        rc_lay = QVBoxLayout(recall_card)
+        rc_lay.setContentsMargins(14, 12, 14, 12)
+        rc_lay.setSpacing(10)
+
+        rc_title = QLabel("🧠 Tự Kiểm Tra Ghi Nhớ")
+        rc_title.setObjectName("sectionTitle")
+        rc_lay.addWidget(rc_title)
+
+        self.cur_node_lbl = QLabel("Chọn một node trên sơ đồ để học.")
+        self.cur_node_lbl.setWordWrap(True)
+        self.cur_node_lbl.setStyleSheet("font-weight: 600;")
+        rc_lay.addWidget(self.cur_node_lbl)
+
+        self.cur_detail_lbl = QLabel("")
+        self.cur_detail_lbl.setObjectName("mutedLabel")
+        self.cur_detail_lbl.setWordWrap(True)
+        rc_lay.addWidget(self.cur_detail_lbl)
+
+        rev_row = QHBoxLayout()
+        self.reveal_next_btn = AdaptivePushButton("👁 Lộ ý tiếp")
+        self.reveal_next_btn.setObjectName("primaryBtn")
+        self.reveal_next_btn.clicked.connect(self._reveal_next_node)
+        self.reveal_all_btn = AdaptivePushButton("👁 Lộ tất cả")
+        self.reveal_all_btn.clicked.connect(self._reveal_all_nodes)
+        self.hide_all_btn = AdaptivePushButton("🙈 Ẩn lại")
+        self.hide_all_btn.clicked.connect(self._hide_children_nodes)
+        for b in (self.reveal_next_btn, self.reveal_all_btn, self.hide_all_btn):
+            rev_row.addWidget(b)
+        rc_lay.addLayout(rev_row)
+
+        rc_lay.addWidget(QLabel("Tự đánh giá mức độ thuộc cho node đang chọn:"))
+        self.rate_status_lbl = QLabel("Chưa đánh giá")
+        self.rate_status_lbl.setObjectName("badgePill")
+        rc_lay.addWidget(self.rate_status_lbl)
+
+        r_grid = QHBoxLayout()
+        b_fail = AdaptivePushButton("Chưa nhớ")
+        b_fail.setObjectName("dangerBtn")
+        b_fail.clicked.connect(lambda: self._rate_selected("not_remembered"))
+        b_part = AdaptivePushButton("Nhớ một phần")
+        b_part.setObjectName("warningBtn")
+        b_part.clicked.connect(lambda: self._rate_selected("partial"))
+        r_grid.addWidget(b_fail)
+        r_grid.addWidget(b_part)
+        rc_lay.addLayout(r_grid)
+
+        r_grid2 = QHBoxLayout()
+        b_ok = AdaptivePushButton("✅ Đã nhớ")
+        b_ok.setObjectName("successBtn")
+        b_ok.clicked.connect(lambda: self._rate_selected("remembered"))
+        b_rev = AdaptivePushButton("🔁 Cần ôn lại")
+        b_rev.clicked.connect(lambda: self._rate_selected("needs_review"))
+        r_grid2.addWidget(b_ok)
+        r_grid2.addWidget(b_rev)
+        rc_lay.addLayout(r_grid2)
+
+        rc_lay.addStretch(1)
+        split.addWidget(recall_card)
+        split.setSizes([680, 320])
+        st_lay.addWidget(split, 1)
+        self.tabs.addTab(study_tab, "1. Học trên Mindmap")
+
+        # --- Tab 2: Notes & Bookmarks ---
+        nb_tab = QWidget()
+        nb_lay = QVBoxLayout(nb_tab)
+        nb_lay.setContentsMargins(12, 12, 12, 12)
+        nb_lay.setSpacing(10)
+
+        nb_top = QHBoxLayout()
+        self.nb_search = QLineEdit()
+        self.nb_search.setPlaceholderText("Tìm kiếm ghi chú cá nhân và kiến thức đánh dấu...")
+        self.nb_search.textChanged.connect(lambda _t: self._refresh_notes_bookmarks())
+        self.nb_bm_only = QCheckBox("Chỉ hiện mục đã đánh dấu ★")
+        self.nb_bm_only.toggled.connect(lambda _c: self._refresh_notes_bookmarks())
+        nb_top.addWidget(self.nb_search, 1)
+        nb_top.addWidget(self.nb_bm_only)
+        nb_lay.addLayout(nb_top)
+
+        self.nb_list = QListWidget()
+        self.nb_list.itemDoubleClicked.connect(self._open_nb_item)
+        nb_lay.addWidget(self.nb_list, 1)
+        self.tabs.addTab(nb_tab, "2. Ghi chú && Đánh dấu")
+
+        self.scene.set_callbacks(
+            {
+                "select": self._on_study_node_clicked,
+                "toggle_expand": self.controller.toggle_expand,
+                "moved": lambda *_args: None,
+                "focus_title_editor": lambda _nid: None,
+                "add_child": lambda _nid: None,
+                "add_sibling": lambda _nid: None,
+                "expand_branch": self.controller.expand_branch,
+                "collapse_branch": self.controller.collapse_branch,
+                "duplicate": lambda _nid: None,
+                "copy": lambda _nid: None,
+                "paste": lambda _nid: None,
+                "can_paste": lambda: False,
+                "toggle_bookmark": lambda _nid: None,
+                "convert_to_topic": lambda _nid: None,
+                "delete": lambda _nid: None,
+            }
+        )
+        self.controller.structure_changed.connect(self._rebuild_scene)
+        self.controller.selection_changed.connect(self._on_selection_changed)
+
+    def refresh_data(self) -> None:
+        items = self._ctx.mindmap_service.list_mindmaps(self._ctx.workspace_id)
+        cur_id = self.mm_combo.currentData()
+        self.mm_combo.blockSignals(True)
+        try:
+            self.mm_combo.clear()
+            for it in items:
+                self.mm_combo.addItem(f"{it.title} ({it.node_count} nodes)", it.id)
+            if cur_id:
+                idx = self.mm_combo.findData(cur_id)
+                if idx >= 0:
+                    self.mm_combo.setCurrentIndex(idx)
+        finally:
+            self.mm_combo.blockSignals(False)
+
+        if items and not self.controller.mindmap_id:
+            self._load_selected_mindmap()
+        self._refresh_notes_bookmarks()
+
+    def _load_selected_mindmap(self) -> None:
+        mid = self.mm_combo.currentData()
+        if not mid:
+            return
+        agg = self._ctx.mindmap_service.load_mindmap(str(mid))
+        self.controller.load_document(
+            agg.mindmap_id,
+            agg.title,
+            agg.status,
+            agg.root_node_id,
+            agg.nodes,
+            agg.view_state,
+        )
+        self._ratings = self._ctx.study_mode_service.get_mindmap_ratings(agg.mindmap_id)
+
+        self.branch_combo.blockSignals(True)
+        try:
+            self.branch_combo.clear()
+            for ch in self.controller.children_of(self.controller.root_id):
+                self.branch_combo.addItem(ch.title, ch.id)
+        finally:
+            self.branch_combo.blockSignals(False)
+
+        self._apply_study_mode()
+
+    def _apply_study_mode(self) -> None:
+        if not self.controller.root_id:
+            return
+        mode = str(self.mode_combo.currentData())
+        self.branch_combo.setVisible(mode == "one_branch")
+
+        if mode in ("hide_reveal", "active_recall"):
+            self.controller.expand_all()
+            self._hide_children_nodes()
+        elif mode == "one_branch":
+            self._masked_ids.clear()
+            self._apply_one_branch()
+        elif mode == "one_level":
+            self._masked_ids.clear()
+            self.controller.expand_to_level(1)
+            self._rebuild_scene()
+        else:
+            self._masked_ids.clear()
+            self.controller.collapse_all()
+            self.controller.expand_to_level(1)
+            self._rebuild_scene()
+        QTimer.singleShot(25, self.canvas.fit_to_screen)
+
+    def _apply_one_branch(self) -> None:
+        if not self.controller.root_id:
+            return
+        bid = self.branch_combo.currentData()
+        self.controller.collapse_all()
+        self.controller.view_state.expanded_ids.add(self.controller.root_id)
+        if bid:
+            self.controller.expand_branch(str(bid))
+        self._rebuild_scene()
+
+    def _hide_children_nodes(self) -> None:
+        self._masked_ids = {
+            nid for nid in self.controller.nodes if nid != self.controller.root_id
+        }
+        self._rebuild_scene()
+
+    def _reveal_all_nodes(self) -> None:
+        self._masked_ids.clear()
+        self._rebuild_scene()
+
+    def _reveal_next_node(self) -> None:
+        ordered = sorted(
+            self.controller.nodes.values(), key=lambda n: (n.depth, n.sort_order, n.title)
+        )
+        for nd in ordered:
+            if nd.id in self._masked_ids:
+                self._masked_ids.discard(nd.id)
+                self.controller.reveal_node(nd.id)
+                self._rebuild_scene()
+                self.canvas.center_on_node(nd.id)
+                return
+
+    def _on_study_node_clicked(self, node_id: str) -> None:
+        if node_id in self._masked_ids:
+            self._masked_ids.discard(node_id)
+            self._nodes_reviewed += 1
+        self.controller.select_node(node_id)
+        self._rebuild_scene()
+
+    def _on_selection_changed(self, node_id: str) -> None:
+        nd = self.controller.nodes.get(node_id)
+        if nd is None:
+            return
+        if node_id in self._masked_ids:
+            self.cur_node_lbl.setText("🔒 Đang ẩn — Hãy tự nhớ trước khi bấm Lộ ý!")
+            self.cur_detail_lbl.setText("")
+        else:
+            self.cur_node_lbl.setText(nd.title)
+            self.cur_detail_lbl.setText(
+                "\n\n".join(x for x in (nd.summary, nd.detail) if x.strip())
+                or "Node chưa có mô tả thêm."
+            )
+        rating = self._ratings.get(node_id)
+        labels = {
+            "not_remembered": "Chưa nhớ",
+            "partial": "Nhớ một phần",
+            "remembered": "✅ Đã nhớ",
+            "needs_review": "🔁 Cần ôn lại",
+        }
+        self.rate_status_lbl.setText(labels.get(rating or "", "Chưa đánh giá"))
+
+    def _rebuild_scene(self) -> None:
+        self.scene.set_masked_nodes(self._masked_ids)
+
+    def _rate_selected(self, rating: str) -> None:
+        nid = self.controller.view_state.selected_node_id or self.controller.root_id
+        if not self.controller.mindmap_id or not nid:
+            return
+        self._masked_ids.discard(nid)
+        self._ctx.study_mode_service.rate_node(self.controller.mindmap_id, nid, rating)
+        self._ratings[nid] = rating
+        self._nodes_reviewed += 1
+        self._on_selection_changed(nid)
+        self._rebuild_scene()
+        self._ctx.event_bus.questions_changed.emit("")
+
+    def _toggle_session(self) -> None:
+        if self._session_id is None:
+            if not self.controller.mindmap_id:
+                QMessageBox.information(self, "Chưa có Mindmap", "Hãy chọn một Mindmap để bắt đầu học.")
+                return
+            self._elapsed_seconds = 0
+            self._nodes_reviewed = 0
+            self._session_id = self._ctx.study_mode_service.start_session(
+                self._ctx.workspace_id,
+                self.controller.mindmap_id,
+                mode=str(self.mode_combo.currentData()),
+            )
+            self._study_timer.start()
+            self.session_btn.setText("⏹ Kết thúc phiên học")
+            self.session_btn.setObjectName("dangerBtn")
+            self.session_btn.style().unpolish(self.session_btn)
+            self.session_btn.style().polish(self.session_btn)
+        else:
+            self._study_timer.stop()
+            self._ctx.study_mode_service.end_session(
+                self._session_id,
+                duration_seconds=self._elapsed_seconds,
+                nodes_reviewed=self._nodes_reviewed,
+            )
+            self._session_id = None
+            self.session_btn.setText("▶ Bắt đầu phiên học")
+            self.session_btn.setObjectName("primaryBtn")
+            self.session_btn.style().unpolish(self.session_btn)
+            self.session_btn.style().polish(self.session_btn)
+            QMessageBox.information(
+                self,
+                "Hoàn thành phiên học",
+                f"Đã lưu phiên học ({self._elapsed_seconds} giây • {self._nodes_reviewed} lượt ôn node).",
+            )
+
+    def _tick_timer(self) -> None:
+        self._elapsed_seconds += 1
+        mins, secs = divmod(self._elapsed_seconds, 60)
+        self.timer_lbl.setText(f"⏱ {mins:02d}:{secs:02d}")
+
+    def _refresh_notes_bookmarks(self) -> None:
+        items = self._ctx.analytics_service.list_notes_and_bookmarks(
+            self._ctx.workspace_id,
+            query=self.nb_search.text(),
+            bookmarked_only=self.nb_bm_only.isChecked(),
+        )
+        self.nb_list.setUpdatesEnabled(False)
+        try:
+            self.nb_list.clear()
+            for it in items:
+                star = "★ " if it.is_bookmarked else "📝 "
+                kind = "Câu hỏi" if it.source_type == "question" else "Node Mindmap"
+                row = QListWidgetItem(f"{star}[{kind}] {it.title}\n   {it.note_text[:180]}")
+                row.setData(Qt.ItemDataRole.UserRole, it)
+                self.nb_list.addItem(row)
+        finally:
+            self.nb_list.setUpdatesEnabled(True)
+
+    def _open_nb_item(self, item: QListWidgetItem) -> None:
+        it = item.data(Qt.ItemDataRole.UserRole)
+        if it is None:
+            return
+        if it.source_type == "question":
+            self._ctx.event_bus.open_outline_requested.emit(it.parent_id, it.entity_id)
+        else:
+            self._ctx.event_bus.open_mindmap_requested.emit(it.parent_id)
