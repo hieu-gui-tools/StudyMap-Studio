@@ -47,6 +47,7 @@ class LessonMergeEngineTest {
             isFavorite = isFavorite,
             themeId = "medical_teal",
             expandedNodeIds = setOf("r_$id", "c1_$id"),
+            sourceFileName = "existing.json",
             importedAtMillis = 1000L,
             updatedAtMillis = 1000L,
             document = doc,
