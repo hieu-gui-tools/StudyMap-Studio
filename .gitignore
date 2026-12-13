@@ -6,11 +6,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
-dist/
-build/
+/dist/
+/build/
 
 # StudyMap local runtime data & logs
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal

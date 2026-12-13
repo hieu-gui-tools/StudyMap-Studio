@@ -1,0 +1,311 @@
+package com.studymap.android.data
+
+import com.studymap.android.model.LessonRecord
+import com.studymap.android.model.LessonStatus
+import com.studymap.android.model.MindmapDocument
+import com.studymap.android.model.MindmapNode
+import com.studymap.android.model.SourceRefItem
+import com.studymap.android.model.StoredLessonFile
+import com.studymap.android.model.StoredMindmapNode
+import com.studymap.android.model.StoredSourceRef
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.text.Normalizer
+import java.util.UUID
+
+data class ParseImportResult(
+    val documents: List<MindmapDocument>,
+    val warnings: List<String>,
+)
+
+object JsonMindmapParser {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        isLenient = true
+    }
+
+    private val combiningMarksRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val fenceStartRegex = Regex("^\\s*```(?:json)?\\s*", RegexOption.IGNORE_CASE)
+    private val fenceEndRegex = Regex("\\s*```\\s*$")
+    private val trailingCommaRegex = Regex(",\\s*([}\\]])")
+
+    fun normalizeVietnamese(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        val replaced = text.replace('đ', 'd').replace('Đ', 'D')
+        val decomposed = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+        val stripped = combiningMarksRegex.replace(decomposed, "")
+        return stripped.lowercase().trim().replace(Regex("\\s+"), " ")
+    }
+
+    fun cleanRawJson(raw: String): String {
+        var cleaned = raw.trim()
+            .replace("\u201c", "\"")
+            .replace("\u201d", "\"")
+        cleaned = fenceStartRegex.replace(cleaned, "")
+        cleaned = fenceEndRegex.replace(cleaned, "").trim()
+
+        val firstObj = cleaned.indexOf('{')
+        val firstArr = cleaned.indexOf('[')
+        val start = when {
+            firstObj == -1 -> firstArr
+            firstArr == -1 -> firstObj
+            else -> minOf(firstObj, firstArr)
+        }
+        if (start > 0) {
+            cleaned = cleaned.substring(start)
+        }
+        val lastObj = cleaned.lastIndexOf('}')
+        val lastArr = cleaned.lastIndexOf(']')
+        val end = maxOf(lastObj, lastArr)
+        if (end >= 0 && end < cleaned.length - 1) {
+            cleaned = cleaned.substring(0, end + 1)
+        }
+        cleaned = trailingCommaRegex.replace(cleaned, "$1")
+        return cleaned
+    }
+
+    fun parseImportPayload(rawText: String): ParseImportResult {
+        val cleaned = cleanRawJson(rawText)
+        require(cleaned.isNotBlank()) { "Nội dung JSON đang trống." }
+
+        val warnings = mutableListOf<String>()
+        if (cleaned != rawText.trim()) {
+            warnings.add("Đã tự động làm sạch ký tự dư thừa / code fence.")
+        }
+
+        val rootElement = try {
+            json.parseToJsonElement(cleaned)
+        } catch (ex: Exception) {
+            throw IllegalArgumentException("JSON không hợp lệ: ${ex.message}", ex)
+        }
+
+        val docs = when (rootElement) {
+            is JsonArray -> {
+                require(rootElement.isNotEmpty()) { "Danh sách bài học JSON đang trống." }
+                rootElement.map { parseSingleDocumentElement(it.jsonObject, warnings) }
+            }
+            is JsonObject -> {
+                val bundleArr = rootElement["lessons"] ?: rootElement["mindmaps"]
+                if (bundleArr is JsonArray) {
+                    require(bundleArr.isNotEmpty()) { "Danh sách bài học trong JSON đang trống." }
+                    bundleArr.map { parseSingleDocumentElement(it.jsonObject, warnings) }
+                } else {
+                    listOf(parseSingleDocumentElement(rootElement, warnings))
+                }
+            }
+            else -> throw IllegalArgumentException("JSON gốc phải là Object hoặc Array.")
+        }
+        return ParseImportResult(documents = docs, warnings = warnings)
+    }
+
+    private fun parseSingleDocumentElement(
+        obj: JsonObject,
+        warnings: MutableList<String>,
+    ): MindmapDocument {
+        val schemaVer = obj["schema_version"]?.jsonPrimitive?.contentOrNull ?: "1.0"
+        val rootObj = obj["root"]?.jsonObject
+            ?: throw IllegalArgumentException("Thiếu đối tượng 'root' trong dữ liệu Mindmap.")
+
+        val seenIds = mutableSetOf<String>()
+        val rootNode = parseNode(rootObj, seenIds, warnings)
+
+        val docTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: rootNode.title
+        val desc = obj["description"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+
+        return MindmapDocument(
+            schemaVersion = schemaVer,
+            title = docTitle,
+            description = desc,
+            root = rootNode,
+        )
+    }
+
+    private fun parseNode(
+        obj: JsonObject,
+        seenIds: MutableSet<String>,
+        warnings: MutableList<String>,
+    ): MindmapNode {
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("Phát hiện node thiếu trường 'title' hợp lệ.")
+
+        var nodeId = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (nodeId.isEmpty() || nodeId in seenIds) {
+            val repaired = "node_${UUID.randomUUID().toString().take(8)}"
+            warnings.add("Đã cấp lại ID '$repaired' cho node '$title'.")
+            nodeId = repaired
+        }
+        seenIds.add(nodeId)
+
+        val summary = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+        val detail = obj["detail"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+        val notes = obj["notes"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+        val color = obj["color"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val icon = obj["icon"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+        val keywords = (obj["keywords"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { k -> k.isNotEmpty() } }
+            ?: emptyList()
+
+        val sourceRefs = (obj["source_refs"] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let { SourceRefItem(title = it) }
+                is JsonObject -> {
+                    val refTitle = el["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!refTitle.isNullOrEmpty()) {
+                        SourceRefItem(
+                            title = refTitle,
+                            page = el["page"]?.jsonPrimitive?.contentOrNull?.trim(),
+                            chapter = el["chapter"]?.jsonPrimitive?.contentOrNull?.trim(),
+                            excerpt = el["excerpt"]?.jsonPrimitive?.contentOrNull?.trim(),
+                        )
+                    } else null
+                }
+                else -> null
+            }
+        } ?: emptyList()
+
+        val children = (obj["children"] as? JsonArray)?.map { childEl ->
+            parseNode(childEl.jsonObject, seenIds, warnings)
+        } ?: emptyList()
+
+        return MindmapNode(
+            id = nodeId,
+            title = title,
+            summary = summary,
+            detail = detail,
+            keywords = keywords,
+            sourceRefs = sourceRefs,
+            notes = notes,
+            color = color,
+            icon = icon,
+            children = children,
+        )
+    }
+
+    fun serializeToSchemaJson(doc: MindmapDocument): String {
+        val rootJson = buildJsonObject {
+            put("schema_version", doc.schemaVersion.ifBlank { "1.0" })
+            put("title", doc.title)
+            put("description", doc.description)
+            put("root", nodeToJson(doc.root))
+        }
+        return json.encodeToString(JsonElement.serializer(), rootJson)
+    }
+
+    private fun nodeToJson(node: MindmapNode): JsonObject = buildJsonObject {
+        put("id", node.id)
+        put("title", node.title)
+        put("summary", node.summary)
+        put("detail", node.detail)
+        put("keywords", buildJsonArray { node.keywords.forEach { add(JsonPrimitive(it)) } })
+        put(
+            "source_refs",
+            buildJsonArray {
+                node.sourceRefs.forEach { ref ->
+                    if (ref.page.isNullOrBlank() && ref.chapter.isNullOrBlank() && ref.excerpt.isNullOrBlank()) {
+                        add(JsonPrimitive(ref.title))
+                    } else {
+                        add(
+                            buildJsonObject {
+                                put("title", ref.title)
+                                if (!ref.page.isNullOrBlank()) put("page", ref.page)
+                                if (!ref.chapter.isNullOrBlank()) put("chapter", ref.chapter)
+                                if (!ref.excerpt.isNullOrBlank()) put("excerpt", ref.excerpt)
+                            },
+                        )
+                    }
+                }
+            },
+        )
+        put("notes", node.notes)
+        if (!node.color.isNullOrBlank()) put("color", node.color)
+        if (!node.icon.isNullOrBlank()) put("icon", node.icon)
+        put("children", buildJsonArray { node.children.forEach { add(nodeToJson(it)) } })
+    }
+
+    fun encodeStoredLesson(record: LessonRecord): String {
+        val stored = StoredLessonFile(
+            id = record.id,
+            title = record.title,
+            subject = record.subject,
+            description = record.description,
+            status = record.status,
+            isFavorite = record.isFavorite,
+            themeId = record.themeId,
+            expandedNodeIds = record.expandedNodeIds.toList(),
+            sourceFileName = record.sourceFileName,
+            importedAtMillis = record.importedAtMillis,
+            updatedAtMillis = record.updatedAtMillis,
+            root = toStoredNode(record.document.root),
+        )
+        return json.encodeToString(StoredLessonFile.serializer(), stored)
+    }
+
+    fun decodeStoredLesson(raw: String): LessonRecord {
+        val stored = json.decodeFromString(StoredLessonFile.serializer(), raw)
+        val root = fromStoredNode(stored.root)
+        return LessonRecord(
+            id = stored.id,
+            title = stored.title,
+            subject = stored.subject,
+            description = stored.description,
+            status = stored.status,
+            isFavorite = stored.isFavorite,
+            themeId = stored.themeId,
+            expandedNodeIds = stored.expandedNodeIds.toSet(),
+            sourceFileName = stored.sourceFileName,
+            importedAtMillis = stored.importedAtMillis,
+            updatedAtMillis = stored.updatedAtMillis,
+            document = MindmapDocument(
+                schemaVersion = "1.0",
+                title = stored.title,
+                description = stored.description,
+                root = root,
+            ),
+        )
+    }
+
+    private fun toStoredNode(n: MindmapNode): StoredMindmapNode = StoredMindmapNode(
+        id = n.id,
+        title = n.title,
+        summary = n.summary,
+        detail = n.detail,
+        keywords = n.keywords,
+        sourceRefs = n.sourceRefs.map {
+            StoredSourceRef(title = it.title, page = it.page, chapter = it.chapter, excerpt = it.excerpt)
+        },
+        notes = n.notes,
+        color = n.color,
+        icon = n.icon,
+        children = n.children.map { toStoredNode(it) },
+    )
+
+    private fun fromStoredNode(n: StoredMindmapNode): MindmapNode = MindmapNode(
+        id = n.id,
+        title = n.title,
+        summary = n.summary,
+        detail = n.detail,
+        keywords = n.keywords,
+        sourceRefs = n.sourceRefs.map {
+            SourceRefItem(title = it.title, page = it.page, chapter = it.chapter, excerpt = it.excerpt)
+        },
+        notes = n.notes,
+        color = n.color,
+        icon = n.icon,
+        children = n.children.map { fromStoredNode(it) },
+    )
+}
