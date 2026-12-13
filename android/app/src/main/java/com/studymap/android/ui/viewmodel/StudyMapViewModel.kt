@@ -2,8 +2,12 @@ package com.studymap.android.ui.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.studymap.android.data.ImportConflictMode
 import com.studymap.android.data.JsonMindmapParser
+import com.studymap.android.data.LessonMergeEngine
 import com.studymap.android.data.LessonRepository
+import com.studymap.android.data.ParseImportResult
+import com.studymap.android.data.SubjectImportAnalysis
 import com.studymap.android.mindmap.HorizontalTreeLayoutEngine
 import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
@@ -12,8 +16,26 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+data class SubjectSummary(
+    val name: String,
+    val lessonCount: Int,
+    val totalNodes: Int,
+    val isHidden: Boolean,
+)
+
+data class PendingImportConflict(
+    val rawJson: String,
+    val sourceFileName: String,
+    val explicitSubject: String?,
+    val fallbackSubject: String,
+    val analysis: SubjectImportAnalysis,
+)
+
 data class StudyMapUiState(
     val lessons: List<LessonRecord> = emptyList(),
+    val hiddenSubjects: Set<String> = emptySet(),
+    val showHiddenSubjects: Boolean = false,
+    val pendingImportConflict: PendingImportConflict? = null,
     val searchQuery: String = "",
     val selectedSubject: String? = null,
     val selectedStatus: LessonStatus? = null,
@@ -31,13 +53,37 @@ data class StudyMapUiState(
     val activeLesson: LessonRecord?
         get() = lessons.firstOrNull { it.id == activeLessonId }
 
+    fun isSubjectHidden(subject: String): Boolean =
+        LessonMergeEngine.normalizeSubjectKey(subject) in hiddenSubjects
+
+    val allSubjectsWithCounts: List<SubjectSummary>
+        get() = lessons
+            .groupBy { LessonMergeEngine.normalizeSubjectKey(it.subject) }
+            .values
+            .map { group ->
+                val name = group.first().subject
+                SubjectSummary(
+                    name = name,
+                    lessonCount = group.size,
+                    totalNodes = group.sumOf { it.nodeCount },
+                    isHidden = isSubjectHidden(name),
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+    val hiddenSubjectCount: Int
+        get() = allSubjectsWithCounts.count { it.isHidden }
+
+    val visibleLessons: List<LessonRecord>
+        get() = if (showHiddenSubjects) lessons else lessons.filter { !isSubjectHidden(it.subject) }
+
     val availableSubjects: List<String>
-        get() = lessons.map { it.subject }.distinct().sorted()
+        get() = visibleLessons.map { it.subject }.distinct().sorted()
 
     val filteredLessons: List<LessonRecord>
         get() {
             val normQ = JsonMindmapParser.normalizeVietnamese(searchQuery)
-            return lessons.filter { lesson ->
+            return visibleLessons.filter { lesson ->
                 val matchSubj = selectedSubject == null || lesson.subject == selectedSubject
                 val matchStatus = selectedStatus == null || lesson.status == selectedStatus
                 val matchText = normQ.isEmpty() ||
@@ -56,7 +102,8 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         val loaded = repo.seedDemoLessonIfEmpty()
-        _state.update { it.copy(lessons = loaded) }
+        val hidden = repo.loadHiddenSubjects()
+        _state.update { it.copy(lessons = loaded, hiddenSubjects = hidden) }
     }
 
     fun toggleDarkMode() {
@@ -89,24 +136,153 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun importJsonLessons(
+    fun toggleSubjectHidden(subject: String) {
+        val currentlyHidden = _state.value.isSubjectHidden(subject)
+        val nextHidden = repo.setSubjectHidden(subject, !currentlyHidden)
+        val subjKey = LessonMergeEngine.normalizeSubjectKey(subject)
+        _state.update { st ->
+            val clearFilter = !currentlyHidden &&
+                !st.showHiddenSubjects &&
+                st.selectedSubject != null &&
+                LessonMergeEngine.normalizeSubjectKey(st.selectedSubject) == subjKey
+            st.copy(
+                hiddenSubjects = nextHidden,
+                selectedSubject = if (clearFilter) null else st.selectedSubject,
+                statusMessage = if (!currentlyHidden) "Đã tạm ẩn môn '$subject'" else "Đã hiện lại môn '$subject'",
+            )
+        }
+    }
+
+    fun setShowHiddenSubjects(show: Boolean) {
+        _state.update { st ->
+            val clearFilter = !show &&
+                st.selectedSubject != null &&
+                st.isSubjectHidden(st.selectedSubject)
+            st.copy(
+                showHiddenSubjects = show,
+                selectedSubject = if (clearFilter) null else st.selectedSubject,
+            )
+        }
+    }
+
+    fun deleteSubject(subject: String) {
+        val targetKey = LessonMergeEngine.normalizeSubjectKey(subject)
+        val deletedCount = repo.deleteSubjectLessons(subject)
+        val hidden = repo.loadHiddenSubjects()
+        _state.update { st ->
+            val all = repo.loadAllLessons()
+            val activeStillExists = st.activeLessonId != null && all.any { it.id == st.activeLessonId }
+            val clearFilter = st.selectedSubject != null &&
+                LessonMergeEngine.normalizeSubjectKey(st.selectedSubject) == targetKey
+            st.copy(
+                lessons = all,
+                hiddenSubjects = hidden,
+                selectedSubject = if (clearFilter) null else st.selectedSubject,
+                activeLessonId = if (activeStillExists) st.activeLessonId else null,
+                statusMessage = "Đã xóa môn '$subject' ($deletedCount bài học)",
+            )
+        }
+    }
+
+    fun analyzeImportPreview(
         rawJson: String,
-        subject: String,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+    ): Result<Pair<ParseImportResult, SubjectImportAnalysis>> =
+        runCatching { repo.analyzeImport(rawJson, explicitSubject, fallbackSubject) }
+
+    fun requestImportJson(
+        rawJson: String,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
         sourceFileName: String = "",
+    ): Boolean {
+        return try {
+            val (_, analysis) = repo.analyzeImport(rawJson, explicitSubject, fallbackSubject)
+            if (analysis.hasSubjectConflict) {
+                _state.update {
+                    it.copy(
+                        pendingImportConflict = PendingImportConflict(
+                            rawJson = rawJson,
+                            sourceFileName = sourceFileName,
+                            explicitSubject = explicitSubject,
+                            fallbackSubject = fallbackSubject,
+                            analysis = analysis,
+                        ),
+                    )
+                }
+                true
+            } else {
+                executeImportJson(
+                    rawJson = rawJson,
+                    explicitSubject = explicitSubject,
+                    fallbackSubject = fallbackSubject,
+                    sourceFileName = sourceFileName,
+                    mode = ImportConflictMode.SMART_UPDATE,
+                    openFirstAfterImport = true,
+                )
+            }
+        } catch (ex: Exception) {
+            _state.update {
+                it.copy(statusMessage = "Lỗi import JSON: ${ex.message ?: "Không hợp lệ"}")
+            }
+            false
+        }
+    }
+
+    fun confirmPendingImport(mode: ImportConflictMode) {
+        val pending = _state.value.pendingImportConflict ?: return
+        _state.update { it.copy(pendingImportConflict = null) }
+        executeImportJson(
+            rawJson = pending.rawJson,
+            explicitSubject = pending.explicitSubject,
+            fallbackSubject = pending.fallbackSubject,
+            sourceFileName = pending.sourceFileName,
+            mode = mode,
+            openFirstAfterImport = true,
+        )
+    }
+
+    fun dismissPendingImport() {
+        _state.update { it.copy(pendingImportConflict = null) }
+    }
+
+    fun executeImportJson(
+        rawJson: String,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+        sourceFileName: String = "",
+        mode: ImportConflictMode = ImportConflictMode.SMART_UPDATE,
         openFirstAfterImport: Boolean = true,
     ): Boolean {
         return try {
-            val (created, warnings) = repo.importLessonsFromJson(rawJson, subject, sourceFileName)
+            val (res, warnings) = repo.importLessonsWithMode(
+                rawJson = rawJson,
+                explicitSubject = explicitSubject,
+                fallbackSubject = fallbackSubject,
+                sourceFileName = sourceFileName,
+                mode = mode,
+            )
             val all = repo.loadAllLessons()
+            val hidden = repo.loadHiddenSubjects()
             val warnNote = if (warnings.isNotEmpty()) " (${warnings.size} tự động chuẩn hóa)" else ""
+            val summary = if (mode == ImportConflictMode.REPLACE_SUBJECT && res.removedCount > 0) {
+                "Đã thay thế môn '${res.resolvedSubject}': xóa ${res.removedCount} cũ → nạp ${res.addedCount} mới$warnNote"
+            } else if (res.updatedCount > 0 || res.unchangedCount > 0) {
+                "Môn '${res.resolvedSubject}': +${res.addedCount} mới, ↻${res.updatedCount} cập nhật, =${res.unchangedCount} giữ nguyên$warnNote"
+            } else {
+                "Đã import ${res.addedCount} bài vào môn '${res.resolvedSubject}'$warnNote"
+            }
             _state.update {
                 it.copy(
                     lessons = all,
-                    statusMessage = "Đã import ${created.size} bài học thành công$warnNote",
+                    hiddenSubjects = hidden,
+                    selectedSubject = res.resolvedSubject,
+                    statusMessage = summary,
                 )
             }
-            if (openFirstAfterImport && created.isNotEmpty()) {
-                openLesson(created.first().id)
+            if (openFirstAfterImport && res.firstAffectedLessonId != null) {
+                openLesson(res.firstAffectedLessonId)
             }
             true
         } catch (ex: Exception) {
@@ -116,6 +292,19 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
             false
         }
     }
+
+    fun importJsonLessons(
+        rawJson: String,
+        subject: String,
+        sourceFileName: String = "",
+        openFirstAfterImport: Boolean = true,
+    ): Boolean = executeImportJson(
+        rawJson = rawJson,
+        explicitSubject = subject,
+        sourceFileName = sourceFileName,
+        mode = ImportConflictMode.SMART_UPDATE,
+        openFirstAfterImport = openFirstAfterImport,
+    )
 
     fun openLesson(lessonId: String) {
         val lesson = _state.value.lessons.firstOrNull { it.id == lessonId } ?: return

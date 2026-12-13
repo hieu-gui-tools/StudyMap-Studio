@@ -30,10 +30,14 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -47,8 +51,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,10 +69,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.studymap.android.data.JsonMindmapParser
+import com.studymap.android.data.ImportConflictMode
+import com.studymap.android.data.ParseImportResult
+import com.studymap.android.data.SubjectImportAnalysis
 import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
 import com.studymap.android.ui.viewmodel.StudyMapUiState
+import com.studymap.android.ui.viewmodel.SubjectSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +87,11 @@ fun LessonListScreen(
     onToggleTheme: () -> Unit,
     onSeedDemo: () -> Unit,
     onPickJsonFile: () -> Unit,
-    onImportPasteJson: (rawJson: String, subject: String) -> Boolean,
+    onImportPasteJson: (rawJson: String, subject: String?, mode: ImportConflictMode) -> Boolean,
+    onAnalyzeImport: (rawJson: String, explicitSubject: String?) -> Result<Pair<ParseImportResult, SubjectImportAnalysis>>,
+    onToggleSubjectHidden: (String) -> Unit,
+    onDeleteSubject: (String) -> Unit,
+    onToggleShowHidden: (Boolean) -> Unit,
     onOpenLesson: (String) -> Unit,
     onToggleFavorite: (LessonRecord) -> Unit,
     onUpdateLessonMeta: (String, String, String, LessonStatus) -> Unit,
@@ -86,8 +99,10 @@ fun LessonListScreen(
     onDeleteLesson: (String) -> Unit,
 ) {
     var showImportSheet by remember { mutableStateOf(false) }
+    var showManageSubjects by remember { mutableStateOf(false) }
     var editingLesson by remember { mutableStateOf<LessonRecord?>(null) }
     var deletingLesson by remember { mutableStateOf<LessonRecord?>(null) }
+    var deletingSubject by remember { mutableStateOf<SubjectSummary?>(null) }
 
     Scaffold(
         topBar = {
@@ -103,6 +118,9 @@ fun LessonListScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showManageSubjects = true }) {
+                        Icon(Icons.Default.Tune, contentDescription = "Quản lý môn học")
+                    }
                     IconButton(onClick = onSeedDemo) {
                         Icon(Icons.Default.Science, contentDescription = "Nạp bài mẫu")
                     }
@@ -129,11 +147,12 @@ fun LessonListScreen(
                 .padding(padding)
                 .padding(horizontal = 14.dp),
         ) {
-            // KPI strip
-            val total = state.lessons.size
-            val mastered = state.lessons.count { it.status == LessonStatus.MASTERED }
-            val review = state.lessons.count { it.status == LessonStatus.NEEDS_REVIEW }
-            val totalNodes = state.lessons.sumOf { it.nodeCount }
+            // KPI strip (reflects visible subjects)
+            val visible = state.visibleLessons
+            val total = visible.size
+            val mastered = visible.count { it.status == LessonStatus.MASTERED }
+            val review = visible.count { it.status == LessonStatus.NEEDS_REVIEW }
+            val totalNodes = visible.sumOf { it.nodeCount }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -167,8 +186,8 @@ fun LessonListScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            // Subject Filter Chips
-            if (state.availableSubjects.isNotEmpty()) {
+            // Subject Filter Chips + Manage Subjects pill
+            if (state.allSubjectsWithCounts.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -181,14 +200,27 @@ fun LessonListScreen(
                         label = { Text("Tất cả môn") },
                     )
                     state.availableSubjects.forEach { subj ->
+                        val isHidden = state.isSubjectHidden(subj)
                         FilterChip(
                             selected = state.selectedSubject == subj,
                             onClick = {
                                 onSelectSubject(if (state.selectedSubject == subj) null else subj)
                             },
-                            label = { Text(subj) },
+                            label = { Text(if (isHidden) "$subj (ẩn)" else subj) },
                         )
                     }
+                    AssistChip(
+                        onClick = { showManageSubjects = true },
+                        label = {
+                            Text(
+                                if (state.hiddenSubjectCount > 0) {
+                                    "⚙ Môn (ẩn ${state.hiddenSubjectCount})"
+                                } else {
+                                    "⚙ Quản lý môn"
+                                },
+                            )
+                        },
+                    )
                 }
             }
 
@@ -259,10 +291,47 @@ fun LessonListScreen(
                 showImportSheet = false
                 onPickJsonFile()
             },
-            onConfirmPaste = { raw, subj ->
-                if (onImportPasteJson(raw, subj)) {
+            onAnalyzeImport = onAnalyzeImport,
+            onConfirmImport = { raw, subj, mode ->
+                if (onImportPasteJson(raw, subj, mode)) {
                     showImportSheet = false
                 }
+            },
+        )
+    }
+
+    if (showManageSubjects) {
+        ManageSubjectsSheet(
+            subjects = state.allSubjectsWithCounts,
+            hiddenCount = state.hiddenSubjectCount,
+            showHiddenTemporarily = state.showHiddenSubjects,
+            onDismiss = { showManageSubjects = false },
+            onToggleShowHidden = onToggleShowHidden,
+            onToggleHidden = onToggleSubjectHidden,
+            onRequestDelete = { deletingSubject = it },
+        )
+    }
+
+    deletingSubject?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { deletingSubject = null },
+            title = { Text("Xóa toàn bộ môn học") },
+            text = {
+                Text(
+                    "Bạn chắc chắn muốn xóa môn '${summary.name}' cùng toàn bộ ${summary.lessonCount} bài học (${summary.totalNodes} nodes)? Hành động này không thể hoàn tác.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onDeleteSubject(summary.name)
+                        deletingSubject = null
+                    },
+                ) { Text("Xóa cả môn") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSubject = null }) { Text("Hủy") }
             },
         )
     }
@@ -447,19 +516,262 @@ private fun LessonCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun ManageSubjectsSheet(
+    subjects: List<SubjectSummary>,
+    hiddenCount: Int,
+    showHiddenTemporarily: Boolean,
+    onDismiss: () -> Unit,
+    onToggleShowHidden: (Boolean) -> Unit,
+    onToggleHidden: (String) -> Unit,
+    onRequestDelete: (SubjectSummary) -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Quản lý Môn học",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "Tạm ẩn môn học chưa cần ôn tập hoặc xóa toàn bộ bài học thuộc một môn.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (hiddenCount > 0 || showHiddenTemporarily) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Hiện tạm thời các môn đang ẩn ($hiddenCount)",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Switch(
+                            checked = showHiddenTemporarily,
+                            onCheckedChange = onToggleShowHidden,
+                        )
+                    }
+                }
+            }
+
+            if (subjects.isEmpty()) {
+                Text(
+                    "Chưa có môn học nào.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(290.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(subjects, key = { it.name }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 2.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            item.name,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (item.isHidden) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    "Đang ẩn",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        "${item.lessonCount} bài học • ${item.totalNodes} nodes",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = { onToggleHidden(item.name) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        if (item.isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (item.isHidden) "Hiện lại" else "Tạm ẩn")
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                IconButton(onClick = { onRequestDelete(item) }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Xóa môn",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("Đóng") }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+fun ImportConflictDialog(
+    analysis: SubjectImportAnalysis,
+    sourceFileName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (ImportConflictMode) -> Unit,
+) {
+    var selectedMode by remember { mutableStateOf(ImportConflictMode.SMART_UPDATE) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Trùng môn học '${analysis.resolvedSubject}'") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (sourceFileName.isNotBlank()) {
+                    Text(
+                        "Tệp: $sourceFileName",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "Môn '${analysis.resolvedSubject}' đang có ${analysis.existingCount} bài. " +
+                        "Dữ liệu nhập gồm ${analysis.incomingCount} bài:",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                ) {
+                    Text(
+                        "+${analysis.newCount} câu mới • ↻${analysis.updatedCount} câu thay đổi • =${analysis.unchangedCount} giữ nguyên",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                ConflictModeOptionRow(
+                    selected = selectedMode == ImportConflictMode.SMART_UPDATE,
+                    title = "Cập nhật thông minh (Khuyên dùng)",
+                    subtitle = "Chỉ thêm câu mới và cập nhật câu có nội dung thay đổi; giữ lại ghi chú & trạng thái học cũ.",
+                    onClick = { selectedMode = ImportConflictMode.SMART_UPDATE },
+                )
+                ConflictModeOptionRow(
+                    selected = selectedMode == ImportConflictMode.REPLACE_SUBJECT,
+                    title = "Thay thế toàn bộ nội dung cũ",
+                    subtitle = "Xóa ${analysis.existingCount} bài cũ trong môn '${analysis.resolvedSubject}' và nạp mới hoàn toàn.",
+                    onClick = { selectedMode = ImportConflictMode.REPLACE_SUBJECT },
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selectedMode) }) {
+                Text("Xác nhận nhập")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Hủy") }
+        },
+    )
+}
+
+@Composable
+private fun ConflictModeOptionRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = selected, onClick = onClick)
+            Spacer(Modifier.width(4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun ImportJsonSheet(
     onDismiss: () -> Unit,
     onPickFile: () -> Unit,
-    onConfirmPaste: (rawJson: String, subject: String) -> Unit,
+    onAnalyzeImport: (rawJson: String, explicitSubject: String?) -> Result<Pair<ParseImportResult, SubjectImportAnalysis>>,
+    onConfirmImport: (rawJson: String, explicitSubject: String?, mode: ImportConflictMode) -> Unit,
 ) {
-    var subject by remember { mutableStateOf("Tổng hợp") }
+    var subject by remember { mutableStateOf("") }
     var rawJson by remember { mutableStateOf("") }
+    var conflictMode by remember { mutableStateOf(ImportConflictMode.SMART_UPDATE) }
 
-    val previewInfo = remember(rawJson) {
+    val previewInfo = remember(rawJson, subject) {
         if (rawJson.isBlank()) {
             null
         } else {
-            runCatching { JsonMindmapParser.parseImportPayload(rawJson) }
+            onAnalyzeImport(rawJson, subject.ifBlank { null })
         }
     }
 
@@ -489,7 +801,8 @@ private fun ImportJsonSheet(
                 value = subject,
                 onValueChange = { subject = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Tên môn học / Nhóm") },
+                label = { Text("Tên môn học (bỏ trống để tự lấy từ JSON)") },
+                placeholder = { Text("Ví dụ: Sinh lý học") },
                 singleLine = true,
             )
 
@@ -498,21 +811,53 @@ private fun ImportJsonSheet(
                 onValueChange = { rawJson = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(170.dp),
+                    .height(150.dp),
                 label = { Text("Hoặc dán nội dung JSON tại đây") },
                 placeholder = { Text("{\"schema_version\": \"1.0\", \"title\": \"...\", \"root\": {...}}") },
             )
 
+            val analysisSuccess = previewInfo?.getOrNull()?.second
             if (previewInfo != null) {
                 previewInfo.fold(
-                    onSuccess = { res ->
+                    onSuccess = { (res, analysis) ->
                         val count = res.documents.sumOf { it.root.totalNodeCount() }
                         Text(
-                            "✅ Hợp lệ: ${res.documents.size} bài học ($count nodes)",
+                            "✅ Hợp lệ: ${res.documents.size} bài ($count nodes) • Môn: ${analysis.resolvedSubject}",
                             color = Color(0xFF15803D),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        if (analysis.hasSubjectConflict) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        "Môn '${analysis.resolvedSubject}' đã có ${analysis.existingCount} bài (+${analysis.newCount} mới, ↻${analysis.updatedCount} đổi, =${analysis.unchangedCount} giữ nguyên)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = conflictMode == ImportConflictMode.SMART_UPDATE,
+                                            onClick = { conflictMode = ImportConflictMode.SMART_UPDATE },
+                                            label = { Text("Cập nhật mới / thay đổi") },
+                                        )
+                                        FilterChip(
+                                            selected = conflictMode == ImportConflictMode.REPLACE_SUBJECT,
+                                            onClick = { conflictMode = ImportConflictMode.REPLACE_SUBJECT },
+                                            label = { Text("Thay thế cả môn") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     },
                     onFailure = { err ->
                         Text(
@@ -531,10 +876,24 @@ private fun ImportJsonSheet(
                 TextButton(onClick = onDismiss) { Text("Đóng") }
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    enabled = previewInfo?.isSuccess == true,
-                    onClick = { onConfirmPaste(rawJson, subject) },
+                    enabled = analysisSuccess != null,
+                    onClick = {
+                        onConfirmImport(
+                            rawJson,
+                            subject.ifBlank { null },
+                            conflictMode,
+                        )
+                    },
                 ) {
-                    Text("Lưu & Mở Mindmap")
+                    Text(
+                        if (analysisSuccess?.hasSubjectConflict == true &&
+                            conflictMode == ImportConflictMode.REPLACE_SUBJECT
+                        ) {
+                            "Thay thế & Mở"
+                        } else {
+                            "Lưu & Mở Mindmap"
+                        },
+                    )
                 }
             }
             Spacer(Modifier.height(16.dp))

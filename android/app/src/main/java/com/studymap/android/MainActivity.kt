@@ -21,6 +21,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.studymap.android.data.ImportConflictMode
+import com.studymap.android.ui.screens.ImportConflictDialog
 import com.studymap.android.ui.screens.LessonListScreen
 import com.studymap.android.ui.screens.MindmapViewerScreen
 import com.studymap.android.ui.theme.StudyMapAndroidTheme
@@ -94,9 +96,19 @@ class MainActivity : ComponentActivity() {
                                 onPickJsonFile = {
                                     filePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                 },
-                                onImportPasteJson = { raw, subj ->
-                                    viewModel.importJsonLessons(raw, subj)
+                                onImportPasteJson = { raw, subj, mode ->
+                                    viewModel.executeImportJson(
+                                        rawJson = raw,
+                                        explicitSubject = subj,
+                                        mode = mode,
+                                    )
                                 },
+                                onAnalyzeImport = { raw, subj ->
+                                    viewModel.analyzeImportPreview(raw, subj)
+                                },
+                                onToggleSubjectHidden = { viewModel.toggleSubjectHidden(it) },
+                                onDeleteSubject = { viewModel.deleteSubject(it) },
+                                onToggleShowHidden = { viewModel.setShowHiddenSubjects(it) },
                                 onOpenLesson = { viewModel.openLesson(it) },
                                 onToggleFavorite = { lesson ->
                                     viewModel.updateLessonMeta(lesson.id, isFavorite = !lesson.isFavorite)
@@ -106,6 +118,15 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onShareLessonJson = { lesson -> shareJson(lesson.id, lesson.title) },
                                 onDeleteLesson = { viewModel.deleteLesson(it) },
+                            )
+                        }
+
+                        state.pendingImportConflict?.let { pending ->
+                            ImportConflictDialog(
+                                analysis = pending.analysis,
+                                sourceFileName = pending.sourceFileName,
+                                onDismiss = { viewModel.dismissPendingImport() },
+                                onConfirm = { mode -> viewModel.confirmPendingImport(mode) },
                             )
                         }
                     }
@@ -132,8 +153,13 @@ class MainActivity : ComponentActivity() {
             val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                 it.readText()
             }.orEmpty()
-            val subjectGuess = fileName.substringBeforeLast('.').ifBlank { "Import JSON" }
-            viewModel.importJsonLessons(content, subjectGuess, fileName)
+            val fallbackSubj = fileName.substringBeforeLast('.').ifBlank { "Import JSON" }
+            viewModel.requestImportJson(
+                rawJson = content,
+                explicitSubject = null,
+                fallbackSubject = fallbackSubj,
+                sourceFileName = fileName,
+            )
         }
     }
 

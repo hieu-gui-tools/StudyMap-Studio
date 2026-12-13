@@ -1,0 +1,306 @@
+package com.studymap.android.data
+
+import com.studymap.android.model.LessonRecord
+import com.studymap.android.model.LessonStatus
+import com.studymap.android.model.MindmapDocument
+import com.studymap.android.model.MindmapNode
+import java.util.UUID
+
+enum class ImportConflictMode {
+    SMART_UPDATE,
+    REPLACE_SUBJECT,
+}
+
+data class SubjectImportAnalysis(
+    val resolvedSubject: String,
+    val existingSubjectName: String?,
+    val existingCount: Int,
+    val incomingCount: Int,
+    val newCount: Int,
+    val updatedCount: Int,
+    val unchangedCount: Int,
+) {
+    val hasSubjectConflict: Boolean get() = existingCount > 0
+}
+
+data class MergeExecutionResult(
+    val toSave: List<LessonRecord>,
+    val toDeleteIds: List<String>,
+    val addedCount: Int,
+    val updatedCount: Int,
+    val unchangedCount: Int,
+    val removedCount: Int,
+    val resolvedSubject: String,
+    val firstAffectedLessonId: String?,
+)
+
+object LessonMergeEngine {
+
+    fun normalizeSubjectKey(subject: String): String =
+        JsonMindmapParser.normalizeVietnamese(subject)
+
+    private fun normalizeTitleKey(title: String): String =
+        JsonMindmapParser.normalizeVietnamese(title)
+
+    fun resolveSubjectName(
+        parsed: ParseImportResult,
+        explicitSubject: String?,
+        fallbackSubject: String,
+        existingLessons: List<LessonRecord>,
+    ): Pair<String, String?> {
+        val cleanedExplicit = explicitSubject?.trim().orEmpty()
+            .takeIf { it.isNotEmpty() && !it.equals("Chưa phân môn", ignoreCase = true) }
+        val docSubj = parsed.documents.firstOrNull { it.subject.isNotBlank() }?.subject?.trim().orEmpty()
+        val rawTarget = listOf(
+            cleanedExplicit.orEmpty(),
+            parsed.defaultSubject.trim(),
+            docSubj,
+            fallbackSubject.trim(),
+            "Chưa phân môn",
+        ).first { it.isNotBlank() }
+
+        val targetKey = normalizeSubjectKey(rawTarget)
+        val matchedExisting = existingLessons
+            .firstOrNull { normalizeSubjectKey(it.subject) == targetKey }
+            ?.subject
+        return (matchedExisting ?: rawTarget) to matchedExisting
+    }
+
+    fun analyze(
+        existingLessons: List<LessonRecord>,
+        parsed: ParseImportResult,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+    ): SubjectImportAnalysis {
+        val (resolvedSubject, existingSubjectName) = resolveSubjectName(
+            parsed = parsed,
+            explicitSubject = explicitSubject,
+            fallbackSubject = fallbackSubject,
+            existingLessons = existingLessons,
+        )
+        val targetKey = normalizeSubjectKey(resolvedSubject)
+        val subjectLessons = existingLessons.filter { normalizeSubjectKey(it.subject) == targetKey }
+        val byTitle = subjectLessons.associateBy { normalizeTitleKey(it.title) }
+        val byRoot = subjectLessons.associateBy { normalizeTitleKey(it.document.root.title) }
+
+        var newCount = 0
+        var updatedCount = 0
+        var unchangedCount = 0
+
+        for (doc in parsed.documents) {
+            val match = findMatch(doc, byTitle, byRoot)
+            if (match == null) {
+                newCount++
+            } else if (isDocumentContentSame(match.document, doc)) {
+                unchangedCount++
+            } else {
+                updatedCount++
+            }
+        }
+
+        return SubjectImportAnalysis(
+            resolvedSubject = resolvedSubject,
+            existingSubjectName = existingSubjectName,
+            existingCount = subjectLessons.size,
+            incomingCount = parsed.documents.size,
+            newCount = newCount,
+            updatedCount = updatedCount,
+            unchangedCount = unchangedCount,
+        )
+    }
+
+    fun planMerge(
+        existingLessons: List<LessonRecord>,
+        parsed: ParseImportResult,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+        sourceFileName: String = "",
+        mode: ImportConflictMode = ImportConflictMode.SMART_UPDATE,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): MergeExecutionResult {
+        val (resolvedSubject, _) = resolveSubjectName(
+            parsed = parsed,
+            explicitSubject = explicitSubject,
+            fallbackSubject = fallbackSubject,
+            existingLessons = existingLessons,
+        )
+        val targetKey = normalizeSubjectKey(resolvedSubject)
+        val subjectLessons = existingLessons.filter { normalizeSubjectKey(it.subject) == targetKey }
+        val total = parsed.documents.size
+
+        if (mode == ImportConflictMode.REPLACE_SUBJECT) {
+            val toSave = parsed.documents.mapIndexed { idx, rawDoc ->
+                val doc = rawDoc.copy(subject = resolvedSubject)
+                buildFreshRecord(
+                    doc = doc,
+                    subject = resolvedSubject,
+                    sourceFileName = sourceFileName,
+                    importedAtMillis = nowMillis + idx,
+                    updatedAtMillis = nowMillis + (total - idx),
+                )
+            }
+            return MergeExecutionResult(
+                toSave = toSave,
+                toDeleteIds = subjectLessons.map { it.id },
+                addedCount = toSave.size,
+                updatedCount = 0,
+                unchangedCount = 0,
+                removedCount = subjectLessons.size,
+                resolvedSubject = resolvedSubject,
+                firstAffectedLessonId = toSave.firstOrNull()?.id,
+            )
+        }
+
+        // SMART_UPDATE: preserve existing progress/notes & skip unchanged lessons
+        val byTitle = subjectLessons.associateBy { normalizeTitleKey(it.title) }.toMutableMap()
+        val byRoot = subjectLessons.associateBy { normalizeTitleKey(it.document.root.title) }.toMutableMap()
+
+        val toSave = mutableListOf<LessonRecord>()
+        var addedCount = 0
+        var updatedCount = 0
+        var unchangedCount = 0
+        var firstAffectedId: String? = null
+
+        parsed.documents.forEachIndexed { idx, rawDoc ->
+            val incomingDoc = rawDoc.copy(subject = resolvedSubject)
+            val existing = findMatch(incomingDoc, byTitle, byRoot)
+            val stamp = nowMillis + (total - idx)
+
+            if (existing == null) {
+                val created = buildFreshRecord(
+                    doc = incomingDoc,
+                    subject = resolvedSubject,
+                    sourceFileName = sourceFileName,
+                    importedAtMillis = nowMillis + idx,
+                    updatedAtMillis = stamp,
+                )
+                toSave.add(created)
+                byTitle[normalizeTitleKey(created.title)] = created
+                byRoot[normalizeTitleKey(created.document.root.title)] = created
+                if (firstAffectedId == null) firstAffectedId = created.id
+                addedCount++
+            } else if (isDocumentContentSame(existing.document, incomingDoc)) {
+                unchangedCount++
+            } else {
+                val preservedRoot = mergePreservingUserNotes(existing.document.root, incomingDoc.root)
+                val updatedDoc = incomingDoc.copy(root = preservedRoot)
+                val updatedRec = existing.copy(
+                    title = updatedDoc.title,
+                    subject = resolvedSubject,
+                    description = updatedDoc.description,
+                    expandedNodeIds = validExpandedIds(existing.expandedNodeIds, preservedRoot),
+                    sourceFileName = sourceFileName.ifBlank { existing.sourceFileName },
+                    updatedAtMillis = stamp,
+                    document = updatedDoc,
+                )
+                toSave.add(updatedRec)
+                byTitle[normalizeTitleKey(updatedRec.title)] = updatedRec
+                byRoot[normalizeTitleKey(updatedRec.document.root.title)] = updatedRec
+                if (firstAffectedId == null) firstAffectedId = updatedRec.id
+                updatedCount++
+            }
+        }
+
+        return MergeExecutionResult(
+            toSave = toSave,
+            toDeleteIds = emptyList(),
+            addedCount = addedCount,
+            updatedCount = updatedCount,
+            unchangedCount = unchangedCount,
+            removedCount = 0,
+            resolvedSubject = resolvedSubject,
+            firstAffectedLessonId = firstAffectedId ?: subjectLessons.firstOrNull()?.id,
+        )
+    }
+
+    private fun findMatch(
+        doc: MindmapDocument,
+        byTitle: Map<String, LessonRecord>,
+        byRoot: Map<String, LessonRecord>,
+    ): LessonRecord? =
+        byTitle[normalizeTitleKey(doc.title)]
+            ?: byRoot[normalizeTitleKey(doc.root.title)]
+
+    fun isDocumentContentSame(oldDoc: MindmapDocument, newDoc: MindmapDocument): Boolean {
+        if (oldDoc.title.trim() != newDoc.title.trim()) return false
+        if (oldDoc.description.trim() != newDoc.description.trim()) return false
+        return isNodeContentSame(oldDoc.root, newDoc.root)
+    }
+
+    private fun isNodeContentSame(oldNode: MindmapNode, newNode: MindmapNode): Boolean {
+        if (oldNode.title.trim() != newNode.title.trim()) return false
+        if (oldNode.summary.trim() != newNode.summary.trim()) return false
+        if (oldNode.detail.trim() != newNode.detail.trim()) return false
+        if (oldNode.keywords != newNode.keywords) return false
+        if (oldNode.sourceRefs != newNode.sourceRefs) return false
+        if (oldNode.color != newNode.color) return false
+        if (oldNode.icon != newNode.icon) return false
+        if (newNode.notes.isNotBlank() && newNode.notes.trim() != oldNode.notes.trim()) return false
+        if (oldNode.children.size != newNode.children.size) return false
+        return oldNode.children.indices.all { idx ->
+            isNodeContentSame(oldNode.children[idx], newNode.children[idx])
+        }
+    }
+
+    private fun mergePreservingUserNotes(oldRoot: MindmapNode, newRoot: MindmapNode): MindmapNode {
+        val notesById = mutableMapOf<String, String>()
+        val notesByTitle = mutableMapOf<String, String>()
+
+        fun indexOld(n: MindmapNode) {
+            if (n.notes.isNotBlank()) {
+                notesById[n.id] = n.notes
+                notesByTitle[normalizeTitleKey(n.title)] = n.notes
+            }
+            n.children.forEach { indexOld(it) }
+        }
+        indexOld(oldRoot)
+
+        fun applyNotes(n: MindmapNode): MindmapNode {
+            val resolvedNote = n.notes.ifBlank {
+                notesById[n.id] ?: notesByTitle[normalizeTitleKey(n.title)].orEmpty()
+            }
+            return n.copy(
+                notes = resolvedNote,
+                children = n.children.map { applyNotes(it) },
+            )
+        }
+        return applyNotes(newRoot)
+    }
+
+    private fun validExpandedIds(oldExpanded: Set<String>, newRoot: MindmapNode): Set<String> {
+        val validIds = mutableSetOf<String>()
+        fun collect(n: MindmapNode) {
+            validIds.add(n.id)
+            n.children.forEach { collect(it) }
+        }
+        collect(newRoot)
+        val kept = oldExpanded.intersect(validIds)
+        return kept.ifEmpty { defaultExpandedIds(newRoot) }
+    }
+
+    private fun defaultExpandedIds(root: MindmapNode): Set<String> = buildSet {
+        add(root.id)
+        root.children.take(3).forEach { if (it.children.isNotEmpty()) add(it.id) }
+    }
+
+    private fun buildFreshRecord(
+        doc: MindmapDocument,
+        subject: String,
+        sourceFileName: String,
+        importedAtMillis: Long,
+        updatedAtMillis: Long,
+    ): LessonRecord = LessonRecord(
+        id = UUID.randomUUID().toString().replace("-", ""),
+        title = doc.title,
+        subject = subject,
+        description = doc.description,
+        status = LessonStatus.NOT_STARTED,
+        isFavorite = false,
+        themeId = "ocean_blue",
+        expandedNodeIds = defaultExpandedIds(doc.root),
+        sourceFileName = sourceFileName,
+        importedAtMillis = importedAtMillis,
+        updatedAtMillis = updatedAtMillis,
+        document = doc,
+    )
+}

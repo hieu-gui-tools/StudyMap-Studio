@@ -11,6 +11,36 @@ import java.util.UUID
 
 class LessonRepository(context: Context) {
     private val lessonsDir = File(context.filesDir, "studymap_lessons").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("studymap_prefs", Context.MODE_PRIVATE)
+
+    companion object {
+        private const val KEY_HIDDEN_SUBJECTS = "hidden_subjects"
+    }
+
+    fun loadHiddenSubjects(): Set<String> {
+        val raw = prefs.getStringSet(KEY_HIDDEN_SUBJECTS, emptySet()).orEmpty()
+        return raw.map { LessonMergeEngine.normalizeSubjectKey(it) }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun setSubjectHidden(subject: String, hidden: Boolean): Set<String> {
+        val key = LessonMergeEngine.normalizeSubjectKey(subject)
+        val current = loadHiddenSubjects().toMutableSet()
+        if (key.isNotEmpty()) {
+            if (hidden) current.add(key) else current.remove(key)
+        }
+        prefs.edit().putStringSet(KEY_HIDDEN_SUBJECTS, current).apply()
+        return current
+    }
+
+    fun deleteSubjectLessons(subject: String): Int {
+        val targetKey = LessonMergeEngine.normalizeSubjectKey(subject)
+        val matching = loadAllLessons().filter {
+            LessonMergeEngine.normalizeSubjectKey(it.subject) == targetKey
+        }
+        matching.forEach { deleteLesson(it.id) }
+        setSubjectHidden(subject, false)
+        return matching.size
+    }
 
     fun loadAllLessons(): List<LessonRecord> {
         val files = lessonsDir.listFiles { f -> f.isFile && f.extension == "json" } ?: return emptyList()
@@ -33,44 +63,57 @@ class LessonRepository(context: Context) {
         }
     }
 
+    fun analyzeImport(
+        rawJson: String,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+    ): Pair<ParseImportResult, SubjectImportAnalysis> {
+        val parsed = JsonMindmapParser.parseImportPayload(rawJson)
+        val analysis = LessonMergeEngine.analyze(
+            existingLessons = loadAllLessons(),
+            parsed = parsed,
+            explicitSubject = explicitSubject,
+            fallbackSubject = fallbackSubject,
+        )
+        return parsed to analysis
+    }
+
+    fun importLessonsWithMode(
+        rawJson: String,
+        explicitSubject: String? = null,
+        fallbackSubject: String = "",
+        sourceFileName: String = "",
+        mode: ImportConflictMode = ImportConflictMode.SMART_UPDATE,
+    ): Pair<MergeExecutionResult, List<String>> {
+        val parsed = JsonMindmapParser.parseImportPayload(rawJson)
+        val result = LessonMergeEngine.planMerge(
+            existingLessons = loadAllLessons(),
+            parsed = parsed,
+            explicitSubject = explicitSubject,
+            fallbackSubject = fallbackSubject,
+            sourceFileName = sourceFileName,
+            mode = mode,
+        )
+        result.toDeleteIds.forEach { deleteLesson(it) }
+        result.toSave.forEach { saveLesson(it) }
+        if (result.resolvedSubject.isNotBlank()) {
+            setSubjectHidden(result.resolvedSubject, false)
+        }
+        return result to parsed.warnings
+    }
+
     fun importLessonsFromJson(
         rawJson: String,
         subject: String,
         sourceFileName: String = "",
     ): Pair<List<LessonRecord>, List<String>> {
-        val parsed = JsonMindmapParser.parseImportPayload(rawJson)
-        val now = System.currentTimeMillis()
-        val userSubject = subject.trim()
-        val total = parsed.documents.size
-        val created = parsed.documents.mapIndexed { idx, doc ->
-            val defaultExpanded = buildSet {
-                add(doc.root.id)
-                doc.root.children.take(3).forEach { if (it.children.isNotEmpty()) add(it.id) }
-            }
-            val resolvedSubject = when {
-                userSubject.isNotEmpty() && userSubject != "Chưa phân môn" -> userSubject
-                doc.subject.isNotBlank() -> doc.subject
-                parsed.defaultSubject.isNotBlank() -> parsed.defaultSubject
-                else -> "Chưa phân môn"
-            }
-            val rec = LessonRecord(
-                id = UUID.randomUUID().toString().replace("-", ""),
-                title = doc.title,
-                subject = resolvedSubject,
-                description = doc.description,
-                status = LessonStatus.NOT_STARTED,
-                isFavorite = false,
-                themeId = "ocean_blue",
-                expandedNodeIds = defaultExpanded,
-                sourceFileName = sourceFileName,
-                importedAtMillis = now + idx,
-                updatedAtMillis = now + (total - idx),
-                document = doc,
-            )
-            saveLesson(rec)
-            rec
-        }
-        return created to parsed.warnings
+        val (mergeRes, warnings) = importLessonsWithMode(
+            rawJson = rawJson,
+            explicitSubject = subject,
+            sourceFileName = sourceFileName,
+            mode = ImportConflictMode.SMART_UPDATE,
+        )
+        return mergeRes.toSave to warnings
     }
 
     fun updateExpandedAndTheme(
