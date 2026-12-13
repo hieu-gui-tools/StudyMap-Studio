@@ -213,12 +213,19 @@ object LessonMergeEngine {
                 if (firstAffectedId == null) firstAffectedId = created.id
                 addedCount++
             } else if (isDocumentContentSame(existing.document, incomingDoc)) {
+                val explicitOrder = rawDoc.orderIndex
                 val needsMetaSync = (incomingDoc.isFavorite && !existing.isFavorite) ||
-                    (existing.orderIndex == 0 && resolvedOrder > 0)
+                    (explicitOrder > 0 && explicitOrder != existing.orderIndex)
                 if (needsMetaSync) {
+                    val syncedOrder = explicitOrder.takeIf { it > 0 } ?: existing.orderIndex
+                    val syncedFav = existing.isFavorite || incomingDoc.isFavorite
                     val synced = existing.copy(
-                        isFavorite = existing.isFavorite || incomingDoc.isFavorite,
-                        orderIndex = existing.orderIndex.takeIf { it > 0 } ?: resolvedOrder,
+                        isFavorite = syncedFav,
+                        orderIndex = syncedOrder,
+                        document = existing.document.copy(
+                            isFavorite = syncedFav,
+                            orderIndex = syncedOrder,
+                        ),
                     )
                     toSave.add(synced)
                     byTitle[normalizeTitleKey(synced.title)] = synced
