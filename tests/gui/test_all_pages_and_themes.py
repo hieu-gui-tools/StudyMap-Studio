@@ -233,6 +233,14 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert win.study_center_page.mm_combo.count() == 1
     win.study_center_page.filter_bar.reset_filters()
 
+    # Study Center: Hide & Reveal defaults to Level 1 (deeper branches stay collapsed)
+    hr_idx = win.study_center_page.mode_combo.findData("hide_reveal")
+    win.study_center_page.mode_combo.setCurrentIndex(hr_idx)
+    sc_ctrl = win.study_center_page.controller
+    assert sc_ctrl.view_state.expanded_ids == {sc_ctrl.root_id}
+    assert sc_ctrl.root_id not in win.study_center_page._masked_ids
+    assert all(nid in win.study_center_page._masked_ids for nid in sc_ctrl.nodes if nid != sc_ctrl.root_id)
+
     # Settings Page: Global Mindmap Theme applies across all cards
     win.switchTo(win.settings_page)
     g_idx = win.settings_page.default_mm_theme_combo.findData("medical_teal")

@@ -192,7 +192,7 @@ fun LessonListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KpiPill("Bài học", total.toString(), Modifier.weight(1f))
-                KpiPill("Quan trọng ★", starredCount.toString(), Modifier.weight(1f))
+                KpiPill("Câu khó ★", starredCount.toString(), Modifier.weight(1f))
                 KpiPill("Gần đây", recentCount.toString(), Modifier.weight(1f))
                 KpiPill("Tổng node", totalNodes.toString(), Modifier.weight(1f))
             }
@@ -324,7 +324,7 @@ fun LessonListScreen(
                 }
             }
 
-            // View Mode Filter Chips (Tất cả / Gần đây / Quan trọng ★)
+            // View Mode Filter Chips (Tất cả / Gần đây / Câu khó ★)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -354,7 +354,7 @@ fun LessonListScreen(
                             else LessonListFilter.STARRED,
                         )
                     },
-                    label = { Text(if (starredCount > 0) "★ Quan trọng ($starredCount)" else "★ Quan trọng") },
+                    label = { Text(if (starredCount > 0) "★ Câu khó ($starredCount)" else "★ Câu khó") },
                 )
             }
 
@@ -367,7 +367,7 @@ fun LessonListScreen(
                         Text(
                             when (state.listFilter) {
                                 LessonListFilter.RECENT -> "Chưa có bài học xem gần đây"
-                                LessonListFilter.STARRED -> "Chưa có câu quan trọng / khó (★)"
+                                LessonListFilter.STARRED -> "Chưa có câu khó (★)"
                                 LessonListFilter.ALL -> "Chưa có bài học phù hợp"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -377,7 +377,7 @@ fun LessonListScreen(
                         Text(
                             when (state.listFilter) {
                                 LessonListFilter.RECENT -> "Mở một bài học bất kỳ để ghi nhận lịch sử xem gần đây."
-                                LessonListFilter.STARRED -> "Bấm biểu tượng ngôi sao ☆ ở bài học hoặc trong Mindmap để tạo danh mục ôn trọng tâm."
+                                LessonListFilter.STARRED -> "Bấm biểu tượng ngôi sao ☆ ở bài học hoặc trong Mindmap để thêm vào danh mục Câu khó."
                                 LessonListFilter.ALL -> "Bấm '+ Import JSON' để nhập bài học từ file .json hoặc dán từ AI."
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -550,7 +550,7 @@ private fun LessonCard(
                 IconButton(onClick = onToggleFav, modifier = Modifier.size(32.dp)) {
                     Icon(
                         if (lesson.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                        contentDescription = "Quan trọng",
+                        contentDescription = "Câu khó",
                         tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

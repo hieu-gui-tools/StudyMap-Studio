@@ -163,17 +163,21 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         val loaded = repo.seedDemoLessonIfEmpty()
         val hidden = repo.loadHiddenSubjects()
         val globalTheme = repo.loadGlobalThemeId()
+        val darkMode = repo.loadDarkMode()
         _state.update {
             it.copy(
                 lessons = loaded,
                 hiddenSubjects = hidden,
                 globalThemeId = globalTheme,
+                isDarkMode = darkMode,
             )
         }
     }
 
     fun toggleDarkMode() {
-        _state.update { it.copy(isDarkMode = !it.isDarkMode) }
+        val next = !_state.value.isDarkMode
+        repo.saveDarkMode(next)
+        _state.update { it.copy(isDarkMode = next) }
     }
 
     fun setSearchQuery(q: String) {
@@ -433,7 +437,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         updateLessonMeta(lesson.id, isFavorite = nextFav)
         _state.update {
             it.copy(
-                statusMessage = if (nextFav) "Đã đánh dấu ★ Quan trọng" else "Đã bỏ đánh dấu ★",
+                statusMessage = if (nextFav) "Đã đánh dấu ★ Câu khó" else "Đã bỏ đánh dấu ★",
             )
         }
     }
@@ -510,11 +514,12 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
                 n.children.forEach { collect(it) }
             }
             collect(lesson.document.root)
-            val allExp = HorizontalTreeLayoutEngine.computeExpandAll(lesson.document.root)
+            val level1Exp = HorizontalTreeLayoutEngine.computeExpandToLevel(lesson.document.root, 1)
             _state.update {
                 it.copy(
                     hideRevealMode = true,
-                    expandedNodeIds = allExp,
+                    expandedNodeIds = level1Exp,
+                    selectedNodeId = lesson.document.root.id,
                     maskedNodeIds = allNonRoot,
                 )
             }

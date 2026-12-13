@@ -51,11 +51,11 @@ class ScopeFilterBar(QFrame):
         self.outline_combo.currentIndexChanged.connect(self._on_outline_changed)
         lay.addWidget(self.outline_combo, 1)
 
-        self.starred_only_btn = QPushButton("★ Quan trọng")
+        self.starred_only_btn = QPushButton("★ Câu khó")
         self.starred_only_btn.setCheckable(True)
         self.starred_only_btn.setChecked(False)
         self.starred_only_btn.setToolTip(
-            "Chỉ hiển thị các câu hỏi / Mindmap đã đánh dấu sao (★ Quan trọng / Khó)"
+            "Chỉ hiển thị các câu hỏi / Mindmap đã đánh dấu sao (★ Câu khó / Trọng tâm)"
         )
         self.starred_only_btn.toggled.connect(self._on_starred_toggled)
         lay.addWidget(self.starred_only_btn)
@@ -104,7 +104,7 @@ class ScopeFilterBar(QFrame):
         elif self.topic_id:
             parts.append(self.topic_combo.currentText())
         if self.starred_only:
-            parts.append("★ Quan trọng")
+            parts.append("★ Câu khó")
         return " • ".join(parts)
 
     def set_count_text(self, text: str) -> None:

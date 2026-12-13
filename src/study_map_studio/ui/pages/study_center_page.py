@@ -500,7 +500,6 @@ class StudyCenterPage(QWidget):
         self.branch_combo.setVisible(mode == "one_branch")
 
         if mode in ("hide_reveal", "active_recall"):
-            self.controller.expand_all()
             self._hide_children_nodes()
         elif mode == "one_branch":
             self._masked_ids.clear()
@@ -529,10 +528,15 @@ class StudyCenterPage(QWidget):
         self._rebuild_scene()
 
     def _hide_children_nodes(self) -> None:
+        if self.controller.root_id:
+            self.controller.collapse_all()
+            self.controller.expand_to_level(1)
         self._masked_ids = {
             nid for nid in self.controller.nodes if nid != self.controller.root_id
         }
         self._rebuild_scene()
+        if self.controller.mindmap_id:
+            QTimer.singleShot(25, self.canvas.fit_to_screen)
 
     def _reveal_all_nodes(self) -> None:
         self._masked_ids.clear()

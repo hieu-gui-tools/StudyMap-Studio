@@ -141,4 +141,16 @@ class HorizontalTreeLayoutEngineTest {
         assertTrue(parentBox.height >= 76f)
         assertTrue(parentBox.height > leafBox.height)
     }
+
+    @Test
+    fun hideRevealDefault_expandsOnlyLevel1AndKeepsDeeperBranchesCollapsed() {
+        val root = buildSampleTree(branchCount = 3, childrenPerBranch = 3, grandchildren = 2)
+        val level1Exp = HorizontalTreeLayoutEngine.computeExpandToLevel(root, 1)
+        val layout = HorizontalTreeLayoutEngine.compute(root, level1Exp)
+
+        assertEquals(setOf("root"), level1Exp)
+        // Only root + 3 direct level-1 children visible (depth 2 and 3 remain collapsed)
+        assertEquals(4, layout.visibleNodes.size)
+        assertEquals(listOf("root", "n_1", "n_2", "n_3"), layout.visibleNodes.map { it.id })
+    }
 }

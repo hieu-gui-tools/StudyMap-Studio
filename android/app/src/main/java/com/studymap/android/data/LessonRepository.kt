@@ -16,6 +16,13 @@ class LessonRepository(context: Context) {
     companion object {
         private const val KEY_HIDDEN_SUBJECTS = "hidden_subjects"
         private const val KEY_GLOBAL_THEME_ID = "global_theme_id"
+        private const val KEY_DARK_MODE = "app_dark_mode"
+    }
+
+    fun loadDarkMode(): Boolean = prefs.getBoolean(KEY_DARK_MODE, false)
+
+    fun saveDarkMode(darkMode: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_MODE, darkMode).apply()
     }
 
     fun loadGlobalThemeId(): String =

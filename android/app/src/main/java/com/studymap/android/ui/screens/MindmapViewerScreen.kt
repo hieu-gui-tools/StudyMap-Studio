@@ -154,6 +154,12 @@ fun MindmapViewerScreen(
         fitToScreen()
     }
 
+    LaunchedEffect(state.hideRevealMode) {
+        if (state.hideRevealMode) {
+            fitToScreen()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -175,7 +181,7 @@ fun MindmapViewerScreen(
                     IconButton(onClick = onToggleFavorite) {
                         Icon(
                             if (lesson.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "Đánh dấu câu quan trọng",
+                            contentDescription = "Đánh dấu câu khó",
                             tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
                         )
                     }

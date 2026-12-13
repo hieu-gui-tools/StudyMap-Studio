@@ -165,7 +165,7 @@ class OutlinesPage(QWidget):
         self.status_filter_combo.currentIndexChanged.connect(lambda _i: self._reload_questions())
         filter_row.addWidget(self.status_filter_combo, 1)
 
-        self.fav_only_chk = QCheckBox("★ Quan trọng")
+        self.fav_only_chk = QCheckBox("★ Câu khó")
         self.fav_only_chk.setToolTip("Chỉ hiển thị các câu hỏi đã đánh dấu sao ★")
         self.fav_only_chk.toggled.connect(lambda _c: self._reload_questions())
         filter_row.addWidget(self.fav_only_chk)
