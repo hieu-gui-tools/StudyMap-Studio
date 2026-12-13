@@ -114,4 +114,31 @@ class HorizontalTreeLayoutEngineTest {
         val path = HorizontalTreeLayoutEngine.computeAncestorPath(root, "a1")
         assertEquals(setOf("root", "a", "a1"), path)
     }
+
+    @Test
+    fun parentNodes_exposeChildCountAndReserveExtraHeightForBadge() {
+        val leafOnly = MindmapNode(id = "leaf", title = "Khái niệm ngắn")
+        val parentSameTitle = MindmapNode(
+            id = "parent",
+            title = "Khái niệm ngắn",
+            children = listOf(MindmapNode(id = "c1", title = "Ý nhỏ 1")),
+        )
+        val root = MindmapNode(
+            id = "root",
+            title = "Chủ đề",
+            children = listOf(leafOnly, parentSameTitle),
+        )
+
+        val layout = HorizontalTreeLayoutEngine.compute(root, expandedIds = setOf("root"))
+        val rootBox = layout.boxes.getValue("root")
+        val leafBox = layout.boxes.getValue("leaf")
+        val parentBox = layout.boxes.getValue("parent")
+
+        assertEquals(2, rootBox.childCount)
+        assertEquals(0, leafBox.childCount)
+        assertEquals(1, parentBox.childCount)
+        assertTrue(rootBox.height >= 84f)
+        assertTrue(parentBox.height >= 76f)
+        assertTrue(parentBox.height > leafBox.height)
+    }
 }

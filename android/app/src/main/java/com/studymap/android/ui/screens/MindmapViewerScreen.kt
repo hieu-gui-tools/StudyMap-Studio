@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -475,63 +476,77 @@ private fun MindmapNodeCard(
                     Box(
                         modifier = Modifier
                             .width(5.dp)
-                            .fillMaxSize()
+                            .fillMaxHeight()
                             .background(branchColor),
                     )
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                        .fillMaxHeight()
+                        .padding(
+                            start = 12.dp,
+                            end = if (box.childCount > 0) 16.dp else 12.dp,
+                            top = 8.dp,
+                            bottom = 7.dp,
+                        ),
                 ) {
-                    if (isMasked && !isRoot) {
-                        Text(
-                            "🔒 Nhấn để tự nhớ / Lộ ý",
-                            color = theme.nodeMutedText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    } else {
-                        val titleStr = if (!node.icon.isNullOrBlank()) "${node.icon} ${node.title}" else node.title
-                        Text(
-                            titleStr,
-                            color = if (isRoot) theme.rootText else theme.nodeText,
-                            fontSize = if (isRoot) 14.sp else 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val showSum = node.summary.isNotBlank() &&
-                            (box.isExpanded || box.childCount == 0 || isRoot)
-                        if (showSum) {
-                            Spacer(Modifier.height(3.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (isMasked && !isRoot) {
                             Text(
-                                node.summary,
-                                color = if (isRoot) theme.rootText.copy(alpha = 0.85f) else theme.nodeMutedText,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                                maxLines = 4,
+                                "🔒 Nhấn để tự nhớ / Lộ ý",
+                                color = theme.nodeMutedText,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        } else {
+                            val titleStr =
+                                if (!node.icon.isNullOrBlank()) "${node.icon} ${node.title}" else node.title
+                            Text(
+                                titleStr,
+                                color = if (isRoot) theme.rootText else theme.nodeText,
+                                fontSize = if (isRoot) 14.sp else 13.sp,
+                                lineHeight = if (isRoot) 19.sp else 17.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val showSum = node.summary.isNotBlank() &&
+                                (box.isExpanded || box.childCount == 0 || isRoot)
+                            if (showSum) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    node.summary,
+                                    color = if (isRoot) theme.rootText.copy(alpha = 0.88f) else theme.nodeMutedText,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.5.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
                     if (box.childCount > 0) {
+                        Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.Start,
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isRoot) Color.White.copy(alpha = 0.18f) else theme.badgeBg,
+                                color = if (isRoot) Color.White.copy(alpha = 0.24f) else theme.badgeBg,
                             ) {
                                 Text(
-                                    if (isRoot) "${box.childCount} ý chính" else "${box.childCount} ý nhỏ",
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    text = if (isRoot) "${box.childCount} ý chính" else "${box.childCount} ý nhỏ",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     color = if (isRoot) Color.White else theme.badgeText,
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }

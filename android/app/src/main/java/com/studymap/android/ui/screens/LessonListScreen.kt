@@ -586,7 +586,7 @@ private fun LessonCard(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "${lesson.nodeCount} nodes • ${lesson.maxDepth + 1} tầng • Mở Mindmap ➜",
+                "${lesson.document.root.children.size} ý chính • ${lesson.nodeCount} nodes • ${lesson.maxDepth + 1} tầng • Mở Mindmap ➜",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium,

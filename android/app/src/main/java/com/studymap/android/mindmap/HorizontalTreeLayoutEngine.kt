@@ -198,29 +198,33 @@ object HorizontalTreeLayoutEngine {
         val maxW = if (isRoot) cfg.rootMaxWidth else cfg.maxWidth
 
         val titleText = if (!node.icon.isNullOrBlank()) "${node.icon} ${node.title}" else node.title
-        val charPx = if (isRoot) 8.6f else 7.8f
+        val charPx = if (isRoot) 9.4f else 8.6f
         val extraRight = if (node.children.isNotEmpty()) 42f else 16f
         val estW = titleText.length * charPx + 34f + extraRight
         val width = max(minW, min(maxW, estW))
 
-        val innerW = max(95f, width - 36f - if (node.children.isNotEmpty()) 22f else 0f)
-        val charsPerLine = max(14, (innerW / charPx).toInt())
-        val titleLines = max(1, ceil(titleText.length / charsPerLine.toDouble()).toInt())
-        val lineH = if (isRoot) 21f else 19f
+        val innerW = max(95f, width - 36f - if (node.children.isNotEmpty()) 16f else 0f)
+        val charsPerLine = max(13, (innerW / charPx).toInt())
+        val titleLines = min(3, max(1, ceil(titleText.length / charsPerLine.toDouble()).toInt()))
+        val lineH = if (isRoot) 22f else 20f
         var height = 24f + titleLines * lineH
 
         val showSummary = node.summary.isNotBlank() && (isExpanded || node.children.isEmpty() || isRoot)
         if (showSummary) {
-            val sumCharsPerLine = max(16, (innerW / 6.8f).toInt())
-            val sumLines = min(4, max(1, ceil(node.summary.length / sumCharsPerLine.toDouble()).toInt()))
-            height += 8f + sumLines * 16f
+            val sumCharsPerLine = max(15, (innerW / 7.6f).toInt())
+            val sumLines = min(3, max(1, ceil(node.summary.length / sumCharsPerLine.toDouble()).toInt()))
+            height += 6f + sumLines * 17f
         }
 
         if (node.children.isNotEmpty()) {
-            height += 24f
+            height += 32f
         }
 
-        val minH = if (isRoot) 72f else 52f
+        val minH = when {
+            isRoot -> 84f
+            node.children.isNotEmpty() -> 76f
+            else -> 54f
+        }
         return width to max(minH, height)
     }
 
