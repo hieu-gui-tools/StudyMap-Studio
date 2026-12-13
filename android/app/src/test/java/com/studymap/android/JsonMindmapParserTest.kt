@@ -1,6 +1,8 @@
 package com.studymap.android
 
 import com.studymap.android.data.JsonMindmapParser
+import com.studymap.android.model.LessonRecord
+import com.studymap.android.model.LessonStatus
 import com.studymap.android.model.MindmapDocument
 import com.studymap.android.model.MindmapNode
 import com.studymap.android.model.SourceRefItem
@@ -159,9 +161,34 @@ class JsonMindmapParserTest {
 
         val result = JsonMindmapParser.parseImportPayload(bundle)
         assertEquals("Sinh lý học", result.defaultSubject)
+        assertEquals("Đề cương ôn tập cuối kỳ", result.defaultOutlineTitle)
         assertEquals(2, result.documents.size)
         assertEquals("Câu 01. Thông khí phổi", result.documents[0].title)
         assertEquals("Sinh lý học", result.documents[0].subject)
+        assertEquals("Đề cương ôn tập cuối kỳ", result.documents[0].outlineTitle)
         assertEquals("Sinh lý học", result.documents[1].subject)
+        assertEquals("Đề cương ôn tập cuối kỳ", result.documents[1].outlineTitle)
+
+        // Verify stored lesson round-trip preserves subject & outlineTitle
+        val doc0 = result.documents[0]
+        val rec = LessonRecord(
+            id = "id_1",
+            title = doc0.title,
+            subject = doc0.subject,
+            outlineTitle = doc0.outlineTitle,
+            description = doc0.description,
+            status = LessonStatus.NOT_STARTED,
+            isFavorite = false,
+            themeId = "ocean_blue",
+            expandedNodeIds = setOf(doc0.root.id),
+            sourceFileName = "bundle.json",
+            importedAtMillis = 100L,
+            updatedAtMillis = 200L,
+            document = doc0,
+        )
+        val decoded = JsonMindmapParser.decodeStoredLesson(JsonMindmapParser.encodeStoredLesson(rec))
+        assertEquals("Đề cương ôn tập cuối kỳ", decoded.outlineTitle)
+        assertEquals("Đề cương ôn tập cuối kỳ", decoded.document.outlineTitle)
+        assertEquals("Sinh lý học", decoded.document.subject)
     }
 }

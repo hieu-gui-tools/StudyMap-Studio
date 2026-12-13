@@ -52,6 +52,7 @@ data class MindmapDocument(
     val description: String = "",
     val root: MindmapNode,
     val subject: String = "",
+    val outlineTitle: String = "",
 )
 
 @Serializable
@@ -90,6 +91,7 @@ data class StoredLessonFile(
     val id: String,
     val title: String,
     val subject: String = "Chung",
+    val outlineTitle: String = "",
     val description: String = "",
     val status: LessonStatus = LessonStatus.NOT_STARTED,
     val isFavorite: Boolean = false,
@@ -105,6 +107,7 @@ data class LessonRecord(
     val id: String,
     val title: String,
     val subject: String,
+    val outlineTitle: String = "",
     val description: String,
     val status: LessonStatus,
     val isFavorite: Boolean,

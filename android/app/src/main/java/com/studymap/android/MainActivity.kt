@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                 onSelectSubject = { viewModel.selectSubjectFilter(it) },
+                                onSelectOutline = { viewModel.selectOutlineFilter(it) },
                                 onSelectStatus = { viewModel.selectStatusFilter(it) },
                                 onToggleTheme = { viewModel.toggleDarkMode() },
                                 onSeedDemo = { viewModel.seedDemoLesson() },
@@ -113,8 +114,14 @@ class MainActivity : ComponentActivity() {
                                 onToggleFavorite = { lesson ->
                                     viewModel.updateLessonMeta(lesson.id, isFavorite = !lesson.isFavorite)
                                 },
-                                onUpdateLessonMeta = { id, title, subj, st ->
-                                    viewModel.updateLessonMeta(id, title = title, subject = subj, status = st)
+                                onUpdateLessonMeta = { id, title, subj, outline, st ->
+                                    viewModel.updateLessonMeta(
+                                        lessonId = id,
+                                        title = title,
+                                        subject = subj,
+                                        outlineTitle = outline,
+                                        status = st,
+                                    )
                                 },
                                 onShareLessonJson = { lesson -> shareJson(lesson.id, lesson.title) },
                                 onDeleteLesson = { viewModel.deleteLesson(it) },

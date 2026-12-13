@@ -183,10 +183,12 @@ object LessonMergeEngine {
                 unchangedCount++
             } else {
                 val preservedRoot = mergePreservingUserNotes(existing.document.root, incomingDoc.root)
-                val updatedDoc = incomingDoc.copy(root = preservedRoot)
+                val resolvedOutline = incomingDoc.outlineTitle.ifBlank { existing.outlineTitle }
+                val updatedDoc = incomingDoc.copy(root = preservedRoot, outlineTitle = resolvedOutline)
                 val updatedRec = existing.copy(
                     title = updatedDoc.title,
                     subject = resolvedSubject,
+                    outlineTitle = resolvedOutline,
                     description = updatedDoc.description,
                     expandedNodeIds = validExpandedIds(existing.expandedNodeIds, preservedRoot),
                     sourceFileName = sourceFileName.ifBlank { existing.sourceFileName },
@@ -224,6 +226,11 @@ object LessonMergeEngine {
     fun isDocumentContentSame(oldDoc: MindmapDocument, newDoc: MindmapDocument): Boolean {
         if (oldDoc.title.trim() != newDoc.title.trim()) return false
         if (oldDoc.description.trim() != newDoc.description.trim()) return false
+        if (newDoc.outlineTitle.isNotBlank() &&
+            newDoc.outlineTitle.trim() != oldDoc.outlineTitle.trim()
+        ) {
+            return false
+        }
         return isNodeContentSame(oldDoc.root, newDoc.root)
     }
 
@@ -293,6 +300,7 @@ object LessonMergeEngine {
         id = UUID.randomUUID().toString().replace("-", ""),
         title = doc.title,
         subject = subject,
+        outlineTitle = doc.outlineTitle,
         description = doc.description,
         status = LessonStatus.NOT_STARTED,
         isFavorite = false,

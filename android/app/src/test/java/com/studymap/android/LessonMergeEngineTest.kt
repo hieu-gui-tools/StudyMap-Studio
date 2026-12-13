@@ -79,6 +79,7 @@ class LessonMergeEngineTest {
             {
               "schema_version": "1.0",
               "bundle_type": "outline_set",
+              "outline_title": "Đề cương Tim - Hô hấp",
               "subject": "sinh ly hoc",
               "lessons": [
                 {
@@ -153,6 +154,9 @@ class LessonMergeEngineTest {
         assertEquals("Nội dung MỚI ĐÃ CẬP NHẬT", updatedLesson1.document.root.summary)
         assertEquals("Ghi chú cá nhân quý giá", updatedLesson1.document.root.notes)
         assertEquals("Ghi chú cá nhân quý giá", updatedLesson1.document.root.children.single().notes)
+        assertEquals("Đề cương Tim - Hô hấp", updatedLesson1.outlineTitle)
+        val addedLesson3 = mergeResult.toSave.first { it.title == "Câu 03. Vận chuyển oxy" }
+        assertEquals("Đề cương Tim - Hô hấp", addedLesson3.outlineTitle)
     }
 
     @Test

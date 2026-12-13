@@ -23,6 +23,11 @@ data class SubjectSummary(
     val isHidden: Boolean,
 )
 
+data class OutlineFilterSummary(
+    val title: String,
+    val lessonCount: Int,
+)
+
 data class PendingImportConflict(
     val rawJson: String,
     val sourceFileName: String,
@@ -38,6 +43,7 @@ data class StudyMapUiState(
     val pendingImportConflict: PendingImportConflict? = null,
     val searchQuery: String = "",
     val selectedSubject: String? = null,
+    val selectedOutline: String? = null,
     val selectedStatus: LessonStatus? = null,
     val isDarkMode: Boolean = false,
     val activeLessonId: String? = null,
@@ -80,17 +86,40 @@ data class StudyMapUiState(
     val availableSubjects: List<String>
         get() = visibleLessons.map { it.subject }.distinct().sorted()
 
+    val availableOutlinesForSelectedSubject: List<OutlineFilterSummary>
+        get() {
+            val subj = selectedSubject ?: return emptyList()
+            val subjKey = LessonMergeEngine.normalizeSubjectKey(subj)
+            return visibleLessons
+                .filter {
+                    LessonMergeEngine.normalizeSubjectKey(it.subject) == subjKey &&
+                        it.outlineTitle.isNotBlank()
+                }
+                .groupBy { JsonMindmapParser.normalizeVietnamese(it.outlineTitle) }
+                .values
+                .map { grp ->
+                    OutlineFilterSummary(
+                        title = grp.first().outlineTitle,
+                        lessonCount = grp.size,
+                    )
+                }
+                .sortedBy { it.title.lowercase() }
+        }
+
     val filteredLessons: List<LessonRecord>
         get() {
             val normQ = JsonMindmapParser.normalizeVietnamese(searchQuery)
+            val normOutline = selectedOutline?.let { JsonMindmapParser.normalizeVietnamese(it) }
             return visibleLessons.filter { lesson ->
                 val matchSubj = selectedSubject == null || lesson.subject == selectedSubject
+                val matchOutline = normOutline == null ||
+                    JsonMindmapParser.normalizeVietnamese(lesson.outlineTitle) == normOutline
                 val matchStatus = selectedStatus == null || lesson.status == selectedStatus
                 val matchText = normQ.isEmpty() ||
                     normQ in JsonMindmapParser.normalizeVietnamese(
-                        "${lesson.title} ${lesson.subject} ${lesson.description}",
+                        "${lesson.title} ${lesson.subject} ${lesson.outlineTitle} ${lesson.description}",
                     )
-                matchSubj && matchStatus && matchText
+                matchSubj && matchOutline && matchStatus && matchText
             }
         }
 }
@@ -115,7 +144,11 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectSubjectFilter(subject: String?) {
-        _state.update { it.copy(selectedSubject = subject) }
+        _state.update { it.copy(selectedSubject = subject, selectedOutline = null) }
+    }
+
+    fun selectOutlineFilter(outline: String?) {
+        _state.update { it.copy(selectedOutline = outline) }
     }
 
     fun selectStatusFilter(status: LessonStatus?) {
@@ -148,6 +181,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
             st.copy(
                 hiddenSubjects = nextHidden,
                 selectedSubject = if (clearFilter) null else st.selectedSubject,
+                selectedOutline = if (clearFilter) null else st.selectedOutline,
                 statusMessage = if (!currentlyHidden) "Đã tạm ẩn môn '$subject'" else "Đã hiện lại môn '$subject'",
             )
         }
@@ -161,6 +195,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
             st.copy(
                 showHiddenSubjects = show,
                 selectedSubject = if (clearFilter) null else st.selectedSubject,
+                selectedOutline = if (clearFilter) null else st.selectedOutline,
             )
         }
     }
@@ -178,6 +213,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
                 lessons = all,
                 hiddenSubjects = hidden,
                 selectedSubject = if (clearFilter) null else st.selectedSubject,
+                selectedOutline = if (clearFilter) null else st.selectedOutline,
                 activeLessonId = if (activeStillExists) st.activeLessonId else null,
                 statusMessage = "Đã xóa môn '$subject' ($deletedCount bài học)",
             )
@@ -278,6 +314,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
                     lessons = all,
                     hiddenSubjects = hidden,
                     selectedSubject = res.resolvedSubject,
+                    selectedOutline = null,
                     statusMessage = summary,
                 )
             }
@@ -465,10 +502,11 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         lessonId: String,
         title: String? = null,
         subject: String? = null,
+        outlineTitle: String? = null,
         status: LessonStatus? = null,
         isFavorite: Boolean? = null,
     ) {
-        val updated = repo.updateLessonMeta(lessonId, title, subject, status, isFavorite) ?: return
+        repo.updateLessonMeta(lessonId, title, subject, outlineTitle, status, isFavorite) ?: return
         _state.update { st ->
             st.copy(lessons = repo.loadAllLessons())
         }

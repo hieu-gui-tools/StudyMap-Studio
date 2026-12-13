@@ -27,6 +27,7 @@ data class ParseImportResult(
     val documents: List<MindmapDocument>,
     val warnings: List<String>,
     val defaultSubject: String = "",
+    val defaultOutlineTitle: String = "",
 )
 
 object JsonMindmapParser {
@@ -92,6 +93,7 @@ object JsonMindmapParser {
         }
 
         var bundleSubject = ""
+        var bundleOutlineTitle = ""
         val docs = when (rootElement) {
             is JsonArray -> {
                 require(rootElement.isNotEmpty()) { "Danh sách bài học JSON đang trống." }
@@ -99,25 +101,51 @@ object JsonMindmapParser {
             }
             is JsonObject -> {
                 bundleSubject = rootElement["subject"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                bundleOutlineTitle = rootElement["outline_title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val bundleArr = rootElement["lessons"] ?: rootElement["mindmaps"]
                 if (bundleArr is JsonArray) {
                     require(bundleArr.isNotEmpty()) { "Danh sách bài học trong JSON đang trống." }
                     bundleArr.map {
-                        parseSingleDocumentElement(it.jsonObject, warnings, fallbackSubject = bundleSubject)
+                        parseSingleDocumentElement(
+                            it.jsonObject,
+                            warnings,
+                            fallbackSubject = bundleSubject,
+                            fallbackOutlineTitle = bundleOutlineTitle,
+                        )
                     }
                 } else {
-                    listOf(parseSingleDocumentElement(rootElement, warnings, fallbackSubject = bundleSubject))
+                    listOf(
+                        parseSingleDocumentElement(
+                            rootElement,
+                            warnings,
+                            fallbackSubject = bundleSubject,
+                            fallbackOutlineTitle = bundleOutlineTitle,
+                        ),
+                    )
                 }
             }
             else -> throw IllegalArgumentException("JSON gốc phải là Object hoặc Array.")
         }
-        return ParseImportResult(documents = docs, warnings = warnings, defaultSubject = bundleSubject)
+        return ParseImportResult(
+            documents = docs,
+            warnings = warnings,
+            defaultSubject = bundleSubject,
+            defaultOutlineTitle = bundleOutlineTitle,
+        )
+    }
+
+    private fun extractOutlineFromDescription(desc: String): String {
+        val marker = "Bộ đề cương:"
+        val idx = desc.indexOf(marker)
+        if (idx < 0) return ""
+        return desc.substring(idx + marker.length).trim()
     }
 
     private fun parseSingleDocumentElement(
         obj: JsonObject,
         warnings: MutableList<String>,
         fallbackSubject: String = "",
+        fallbackOutlineTitle: String = "",
     ): MindmapDocument {
         val schemaVer = obj["schema_version"]?.jsonPrimitive?.contentOrNull ?: "1.0"
         val rootObj = obj["root"]?.jsonObject
@@ -131,6 +159,9 @@ object JsonMindmapParser {
         val desc = obj["description"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
         val docSubject = obj["subject"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() } ?: fallbackSubject
+        val docOutline = obj["outline_title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: fallbackOutlineTitle.ifBlank { extractOutlineFromDescription(desc) }
 
         return MindmapDocument(
             schemaVersion = schemaVer,
@@ -138,6 +169,7 @@ object JsonMindmapParser {
             description = desc,
             root = rootNode,
             subject = docSubject,
+            outlineTitle = docOutline,
         )
     }
 
@@ -210,6 +242,8 @@ object JsonMindmapParser {
             put("schema_version", doc.schemaVersion.ifBlank { "1.0" })
             put("title", doc.title)
             put("description", doc.description)
+            if (doc.subject.isNotBlank()) put("subject", doc.subject)
+            if (doc.outlineTitle.isNotBlank()) put("outline_title", doc.outlineTitle)
             put("root", nodeToJson(doc.root))
         }
         return json.encodeToString(JsonElement.serializer(), rootJson)
@@ -251,6 +285,7 @@ object JsonMindmapParser {
             id = record.id,
             title = record.title,
             subject = record.subject,
+            outlineTitle = record.outlineTitle,
             description = record.description,
             status = record.status,
             isFavorite = record.isFavorite,
@@ -267,10 +302,14 @@ object JsonMindmapParser {
     fun decodeStoredLesson(raw: String): LessonRecord {
         val stored = json.decodeFromString(StoredLessonFile.serializer(), raw)
         val root = fromStoredNode(stored.root)
+        val resolvedOutline = stored.outlineTitle.ifBlank {
+            extractOutlineFromDescription(stored.description)
+        }
         return LessonRecord(
             id = stored.id,
             title = stored.title,
             subject = stored.subject,
+            outlineTitle = resolvedOutline,
             description = stored.description,
             status = stored.status,
             isFavorite = stored.isFavorite,
@@ -284,6 +323,8 @@ object JsonMindmapParser {
                 title = stored.title,
                 description = stored.description,
                 root = root,
+                subject = stored.subject,
+                outlineTitle = resolvedOutline,
             ),
         )
     }

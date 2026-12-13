@@ -135,18 +135,26 @@ class LessonRepository(context: Context) {
         lessonId: String,
         title: String? = null,
         subject: String? = null,
+        outlineTitle: String? = null,
         status: LessonStatus? = null,
         isFavorite: Boolean? = null,
     ): LessonRecord? {
         val cur = loadAllLessons().firstOrNull { it.id == lessonId } ?: return null
         val newTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: cur.title
+        val newSubj = subject?.trim()?.takeIf { it.isNotEmpty() } ?: cur.subject
+        val newOutline = outlineTitle?.trim() ?: cur.outlineTitle
         val updated = cur.copy(
             title = newTitle,
-            subject = subject?.trim()?.takeIf { it.isNotEmpty() } ?: cur.subject,
+            subject = newSubj,
+            outlineTitle = newOutline,
             status = status ?: cur.status,
             isFavorite = isFavorite ?: cur.isFavorite,
             updatedAtMillis = System.currentTimeMillis(),
-            document = cur.document.copy(title = newTitle),
+            document = cur.document.copy(
+                title = newTitle,
+                subject = newSubj,
+                outlineTitle = newOutline,
+            ),
         )
         saveLesson(updated)
         return updated
@@ -182,6 +190,8 @@ class LessonRepository(context: Context) {
             schemaVersion = "1.0",
             title = "Sinh lý hô hấp — Cơ chế thông khí phổi",
             description = "Bài học mẫu 4 tầng chuẩn ôn thi Y khoa / Sau đại học",
+            subject = "Sinh lý học",
+            outlineTitle = "Đề cương ôn tập cuối kỳ — Sinh lý hô hấp",
             root = MindmapNode(
                 id = "root",
                 title = "Sinh lý hô hấp",
@@ -277,6 +287,7 @@ class LessonRepository(context: Context) {
             id = "demo_respiration_01",
             title = demoDoc.title,
             subject = "Sinh lý học",
+            outlineTitle = demoDoc.outlineTitle,
             description = demoDoc.description,
             status = LessonStatus.STUDYING,
             isFavorite = true,
