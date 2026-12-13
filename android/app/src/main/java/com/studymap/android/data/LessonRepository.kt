@@ -40,15 +40,23 @@ class LessonRepository(context: Context) {
     ): Pair<List<LessonRecord>, List<String>> {
         val parsed = JsonMindmapParser.parseImportPayload(rawJson)
         val now = System.currentTimeMillis()
+        val userSubject = subject.trim()
+        val total = parsed.documents.size
         val created = parsed.documents.mapIndexed { idx, doc ->
             val defaultExpanded = buildSet {
                 add(doc.root.id)
                 doc.root.children.take(3).forEach { if (it.children.isNotEmpty()) add(it.id) }
             }
+            val resolvedSubject = when {
+                userSubject.isNotEmpty() && userSubject != "Chưa phân môn" -> userSubject
+                doc.subject.isNotBlank() -> doc.subject
+                parsed.defaultSubject.isNotBlank() -> parsed.defaultSubject
+                else -> "Chưa phân môn"
+            }
             val rec = LessonRecord(
                 id = UUID.randomUUID().toString().replace("-", ""),
                 title = doc.title,
-                subject = subject.trim().ifEmpty { "Chưa phân môn" },
+                subject = resolvedSubject,
                 description = doc.description,
                 status = LessonStatus.NOT_STARTED,
                 isFavorite = false,
@@ -56,7 +64,7 @@ class LessonRepository(context: Context) {
                 expandedNodeIds = defaultExpanded,
                 sourceFileName = sourceFileName,
                 importedAtMillis = now + idx,
-                updatedAtMillis = now + idx,
+                updatedAtMillis = now + (total - idx),
                 document = doc,
             )
             saveLesson(rec)

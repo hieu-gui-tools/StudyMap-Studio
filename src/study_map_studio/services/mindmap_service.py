@@ -8,7 +8,11 @@ from dataclasses import dataclass
 
 from sqlalchemy import func, select
 
-from study_map_studio.ai_prompt.schemas import MindmapDocumentSchema, MindmapNodeSchema
+from study_map_studio.ai_prompt.schemas import (
+    MindmapDocumentSchema,
+    MindmapNodeSchema,
+    SourceRefSchema,
+)
 from study_map_studio.core.constants import MindmapStatus, QuestionStatus
 from study_map_studio.core.exceptions import NotFoundError, ValidationError
 from study_map_studio.database.base import new_uuid, utc_now
@@ -71,6 +75,9 @@ class MindmapSummaryItem:
     theme_id: str
     node_count: int
     updated_at_text: str
+    topic_name: str = ""
+    outline_set_id: str | None = None
+    outline_set_title: str = ""
 
 
 @dataclass(slots=True)
@@ -168,10 +175,20 @@ class MindmapService:
             return mindmap
 
     def list_mindmaps(
-        self, workspace_id: str, subject_id: str | None = None
+        self,
+        workspace_id: str,
+        subject_id: str | None = None,
+        topic_id: str | None = None,
+        outline_set_id: str | None = None,
     ) -> list[MindmapSummaryItem]:
         with self._db.session_scope() as session:
-            mindmaps = self._repo.list_mindmaps(session, workspace_id, subject_id=subject_id)
+            mindmaps = self._repo.list_mindmaps(
+                session,
+                workspace_id,
+                subject_id=subject_id,
+                topic_id=topic_id,
+                outline_set_id=outline_set_id,
+            )
             subj_map = {
                 s.id: s.name
                 for s in session.scalars(select(Subject).where(Subject.workspace_id == workspace_id))
@@ -186,24 +203,60 @@ class MindmapService:
                 ).all():
                     counts[mid] = int(cnt)
 
-            return [
-                MindmapSummaryItem(
-                    id=m.id,
-                    title=m.title,
-                    description=m.description,
-                    subject_id=m.subject_id,
-                    subject_name=subj_map.get(m.subject_id or "", "Độc lập"),
-                    topic_id=m.topic_id,
-                    question_id=m.question_id,
-                    status=m.status,
-                    theme_id=m.theme_id,
-                    node_count=counts.get(m.id, 0),
-                    updated_at_text=m.updated_at.astimezone().strftime("%d/%m/%Y %H:%M")
-                    if m.updated_at
-                    else "",
+            q_ids = [m.question_id for m in mindmaps if m.question_id]
+            q_to_outline: dict[str, str] = {}
+            if q_ids:
+                for qid, oid in session.execute(
+                    select(Question.id, Question.outline_set_id).where(Question.id.in_(q_ids))
+                ).all():
+                    q_to_outline[qid] = oid
+
+            outline_ids = list({oid for oid in q_to_outline.values() if oid})
+            outline_map: dict[str, tuple[str, str | None]] = {}
+            if outline_ids:
+                for oid, otitle, otid in session.execute(
+                    select(OutlineSet.id, OutlineSet.title, OutlineSet.topic_id).where(
+                        OutlineSet.id.in_(outline_ids)
+                    )
+                ).all():
+                    outline_map[oid] = (otitle, otid)
+
+            topic_ids = {
+                m.topic_id for m in mindmaps if m.topic_id
+            } | {otid for _, otid in outline_map.values() if otid}
+            topic_map: dict[str, str] = {}
+            if topic_ids:
+                for tid, tname in session.execute(
+                    select(Topic.id, Topic.name).where(Topic.id.in_(topic_ids))
+                ).all():
+                    topic_map[tid] = tname
+
+            items: list[MindmapSummaryItem] = []
+            for m in mindmaps:
+                oid = q_to_outline.get(m.question_id or "")
+                o_info = outline_map.get(oid) if oid else None
+                eff_topic_id = m.topic_id or (o_info[1] if o_info else None)
+                items.append(
+                    MindmapSummaryItem(
+                        id=m.id,
+                        title=m.title,
+                        description=m.description,
+                        subject_id=m.subject_id,
+                        subject_name=subj_map.get(m.subject_id or "", "Độc lập"),
+                        topic_id=eff_topic_id,
+                        question_id=m.question_id,
+                        status=m.status,
+                        theme_id=m.theme_id,
+                        node_count=counts.get(m.id, 0),
+                        updated_at_text=m.updated_at.astimezone().strftime("%d/%m/%Y %H:%M")
+                        if m.updated_at
+                        else "",
+                        topic_name=topic_map.get(eff_topic_id or "", ""),
+                        outline_set_id=oid,
+                        outline_set_title=o_info[0] if o_info else "",
+                    )
                 )
-                for m in mindmaps
-            ]
+            return items
 
     def load_mindmap(self, mindmap_id: str) -> MindmapAggregate:
         with self._db.session_scope() as session:
@@ -635,6 +688,18 @@ class MindmapService:
         for lst in children_by_parent.values():
             lst.sort(key=lambda x: x.sort_order)
 
+        sources_by_node: dict[str, list[SourceRefSchema]] = {}
+        for src in agg.sources:
+            target_nid = src.node_id or agg.root_node_id
+            sources_by_node.setdefault(target_nid, []).append(
+                SourceRefSchema(
+                    title=src.source_title,
+                    page=src.page_ref or None,
+                    chapter=src.chapter_ref or None,
+                    excerpt=src.excerpt or None,
+                )
+            )
+
         def build_node(nid: str) -> MindmapNodeSchema:
             nd = agg.nodes[nid]
             return MindmapNodeSchema(
@@ -643,7 +708,7 @@ class MindmapService:
                 summary=nd.summary,
                 detail=nd.detail,
                 keywords=list(nd.keywords),
-                source_refs=[],
+                source_refs=sources_by_node.get(nid, []),
                 notes=nd.notes,
                 color=nd.color,
                 icon=nd.icon,

@@ -77,6 +77,78 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     win.study_center_page._reveal_next_node()
     assert len(win.study_center_page._masked_ids) == before_mask - 1
 
+    # Study Center & Quiz Center: Cascading Subject / Topic / Outline Set filters
+    subj2 = app_ctx.subject_service.create_subject(app_ctx.workspace_id, "Sinh hóa thử nghiệm")
+    win.study_center_page.refresh_data()
+    sc_bar = win.study_center_page.filter_bar
+    assert sc_bar.outline_combo.findData(outline_id) >= 1
+    sc_bar.set_filters(outline_set_id=outline_id)
+    assert win.study_center_page.mm_combo.count() == 1
+    sc_bar.set_filters(subject_id=subj2.id)
+    assert win.study_center_page.mm_combo.currentData() is None
+    assert win.study_center_page.controller.mindmap_id == ""
+    sc_bar.reset_filters()
+    assert win.study_center_page.mm_combo.count() >= 2
+
+    # Study Center: Filter toggle badge, Recall panel toggle, and Expand Study Area
+    base_canvas_h = win.study_center_page.canvas.height()
+    sc_bar.set_filters(outline_set_id=outline_id)
+    win.study_center_page.toggle_filter_btn.click()
+    assert sc_bar.isVisible() is False
+    assert "●" in win.study_center_page.toggle_filter_btn.text()
+    win.study_center_page.toggle_filter_btn.click()
+    assert sc_bar.isVisible() is True
+    assert win.study_center_page.toggle_filter_btn.text() == "🔎 Lọc"
+
+    win.study_center_page.toggle_recall_btn.click()
+    assert win.study_center_page.recall_card.isVisible() is False
+    win.study_center_page.toggle_recall_btn.click()
+    assert win.study_center_page.recall_card.isVisible() is True
+
+    win.study_center_page.set_study_area_expanded(True)
+    qtbot.wait(25)
+    assert win.study_center_page.header.isVisible() is False
+    assert sc_bar.isVisible() is False
+    assert win.study_center_page.tabs.tabBar().isVisible() is False
+    assert win.study_center_page.canvas.height() > base_canvas_h
+    win.study_center_page.set_study_area_expanded(False)
+    qtbot.wait(20)
+    assert win.study_center_page.header.isVisible() is True
+    assert sc_bar.isVisible() is True
+    assert win.study_center_page.tabs.tabBar().isVisible() is True
+    sc_bar.reset_filters()
+
+    win.switchTo(win.quiz_page)
+    win.quiz_page.refresh_data()
+    qtbot.wait(20)
+    qz_bar = win.quiz_page.filter_bar
+    qz_bar.set_filters(outline_set_id=outline_id)
+    assert win.quiz_page.mm_combo.count() == 1
+    win.quiz_page.quiz_title_edit.setText("Đề lọc theo Bộ đề cương")
+    win.quiz_page._generate_quiz()
+    assert win.quiz_page.quiz_list.count() == 1
+    qz_bar.set_filters(subject_id=subj2.id)
+    assert win.quiz_page.quiz_list.count() == 0
+    qz_bar.reset_filters()
+    assert win.quiz_page.quiz_list.count() == 1
+
+    # Quiz Center: Filter toggle & Expand Quiz Area
+    win.quiz_page.toggle_filter_btn.click()
+    assert qz_bar.isVisible() is False
+    win.quiz_page.toggle_filter_btn.click()
+    assert qz_bar.isVisible() is True
+
+    win.quiz_page.set_quiz_area_expanded(True)
+    qtbot.wait(25)
+    assert win.quiz_page.header.isVisible() is False
+    assert qz_bar.isVisible() is False
+    assert win.quiz_page.left_card.isVisible() is False
+    win.quiz_page.set_quiz_area_expanded(False)
+    qtbot.wait(20)
+    assert win.quiz_page.header.isVisible() is True
+    assert qz_bar.isVisible() is True
+    assert win.quiz_page.left_card.isVisible() is True
+
     # Flashcards: Auto-generate & Flip
     win.switchTo(win.flashcards_page)
     app_ctx.flashcard_service.generate_from_mindmap(app_ctx.workspace_id, mm_id)
@@ -117,6 +189,9 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     ai_dlg._validate_and_preview()
     assert ai_dlg.confirm_import_btn.isEnabled() is True
     assert ai_dlg.preview_tree.topLevelItemCount() == 1
+
+    # Outlines Page: Export JSON button exists
+    assert win.outlines_page.export_outline_json_btn.isEnabled() is True
 
     win.cleanup()
     win.close()

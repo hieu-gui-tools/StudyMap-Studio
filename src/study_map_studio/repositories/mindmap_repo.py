@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from study_map_studio.models.mindmap import (
@@ -12,6 +12,8 @@ from study_map_studio.models.mindmap import (
     MindmapViewState,
 )
 from study_map_studio.models.mindmap_node import MindmapNode
+from study_map_studio.models.outline import OutlineSet
+from study_map_studio.models.question import Question
 
 
 class MindmapRepository:
@@ -32,10 +34,29 @@ class MindmapRepository:
         session: Session,
         workspace_id: str,
         subject_id: str | None = None,
+        topic_id: str | None = None,
+        outline_set_id: str | None = None,
     ) -> list[Mindmap]:
         stmt = select(Mindmap).where(Mindmap.workspace_id == workspace_id)
         if subject_id:
             stmt = stmt.where(Mindmap.subject_id == subject_id)
+        if topic_id:
+            outline_q_ids = (
+                select(Question.id)
+                .join(OutlineSet, Question.outline_set_id == OutlineSet.id)
+                .where(OutlineSet.topic_id == topic_id)
+            )
+            stmt = stmt.where(
+                or_(
+                    Mindmap.topic_id == topic_id,
+                    Mindmap.question_id.in_(outline_q_ids),
+                )
+            )
+        if outline_set_id:
+            q_ids_in_outline = select(Question.id).where(
+                Question.outline_set_id == outline_set_id
+            )
+            stmt = stmt.where(Mindmap.question_id.in_(q_ids_in_outline))
         stmt = stmt.order_by(Mindmap.updated_at.desc())
         return list(session.scalars(stmt))
 

@@ -122,4 +122,46 @@ class JsonMindmapParserTest {
         assertEquals("sinh ly ho hap", JsonMindmapParser.normalizeVietnamese("Sinh lý Hô Hấp"))
         assertEquals("de cuong on tap", JsonMindmapParser.normalizeVietnamese("Đề cương ôn tập"))
     }
+
+    @Test
+    fun parseOutlineSetBundle_preservesSubjectAndMultipleLessons() {
+        val bundle = """
+            {
+              "schema_version": "1.0",
+              "bundle_type": "outline_set",
+              "outline_title": "Đề cương ôn tập cuối kỳ",
+              "subject": "Sinh lý học",
+              "total_questions": 2,
+              "mindmap_count": 2,
+              "lessons": [
+                {
+                  "schema_version": "1.0",
+                  "title": "Câu 01. Thông khí phổi",
+                  "subject": "Sinh lý học",
+                  "root": {
+                    "id": "r1",
+                    "title": "Câu 01. Thông khí phổi",
+                    "children": [{"id": "c1", "title": "Hít vào", "children": []}]
+                  }
+                },
+                {
+                  "schema_version": "1.0",
+                  "title": "Câu 02. Trao đổi khí",
+                  "root": {
+                    "id": "r2",
+                    "title": "Câu 02. Trao đổi khí",
+                    "children": []
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = JsonMindmapParser.parseImportPayload(bundle)
+        assertEquals("Sinh lý học", result.defaultSubject)
+        assertEquals(2, result.documents.size)
+        assertEquals("Câu 01. Thông khí phổi", result.documents[0].title)
+        assertEquals("Sinh lý học", result.documents[0].subject)
+        assertEquals("Sinh lý học", result.documents[1].subject)
+    }
 }

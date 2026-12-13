@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from study_map_studio.learning.spaced_repetition import FSRSScheduler
+from study_map_studio.mindmap.models import NodeData, ViewStateData
 from study_map_studio.ui.context import AppContext
 
 
@@ -122,3 +123,105 @@ def test_phase5_multi_workspace_templates_and_compare(app_ctx: AppContext, tmp_p
     assert imported_summary.total_mindmaps >= 2
 
     app_ctx.workspace_service.delete_workspace(ws2.id)
+
+
+def test_study_center_and_quiz_filtering_by_subject_topic_outline(app_ctx: AppContext) -> None:
+    ws = app_ctx.workspace_id
+    s1 = app_ctx.subject_service.create_subject(ws, "Giải phẫu học", code="GP", icon="🦴")
+    s2 = app_ctx.subject_service.create_subject(ws, "Hóa sinh", code="HS", icon="🧪")
+
+    t1 = app_ctx.subject_service.create_topic(s1.id, "Hệ tuần hoàn")
+    t2 = app_ctx.subject_service.create_topic(s2.id, "Chuyển hóa Lipid")
+
+    o1 = app_ctx.outline_service.create_outline(s1.id, "Đề cương Tim mạch", topic_id=t1.id)
+    o2 = app_ctx.outline_service.create_outline(s2.id, "Đề cương Chuyển hóa", topic_id=t2.id)
+
+    qs1 = app_ctx.outline_service.bulk_add_questions(o1.id, "Câu 01: Cấu tạo tim")
+    qs2 = app_ctx.outline_service.bulk_add_questions(o2.id, "Câu 01: Chu trình Krebs")
+    app_ctx.outline_service.update_question(qs1[0].id, notes="Ghi chú tim mạch", is_favorite=True)
+    app_ctx.outline_service.update_question(qs2[0].id, notes="Ghi chú chuyển hóa", is_favorite=True)
+
+    mm_o1 = app_ctx.mindmap_service.create_mindmap(ws, "MM Đề cương Tim", question_id=qs1[0].id)
+    mm_t1 = app_ctx.mindmap_service.create_mindmap(
+        ws, "MM Chủ đề Tuần hoàn", subject_id=s1.id, topic_id=t1.id
+    )
+    mm_o2 = app_ctx.mindmap_service.create_mindmap(ws, "MM Đề cương Hóa sinh", question_id=qs2[0].id)
+
+    for mid, child_title in (
+        (mm_o1.id, "Tâm nhĩ phải"),
+        (mm_t1.id, "Động mạch chủ"),
+        (mm_o2.id, "Acetyl-CoA"),
+    ):
+        agg = app_ctx.mindmap_service.load_mindmap(mid)
+        rid = agg.root_node_id
+        nodes = dict(agg.nodes)
+        nodes[f"c_{mid}"] = NodeData(
+            id=f"c_{mid}",
+            parent_id=rid,
+            title=child_title,
+            summary=f"Tóm tắt {child_title}",
+            notes=f"Note {child_title}",
+            is_bookmarked=True,
+            sort_order=0,
+            depth=1,
+        )
+        app_ctx.mindmap_service.save_mindmap_state(
+            mid, nodes, rid, ViewStateData(expanded_ids={rid}, selected_node_id=rid)
+        )
+
+    # Topic listing by workspace & subject
+    assert len(app_ctx.subject_service.list_workspace_topics(ws)) == 2
+    s1_topics = app_ctx.subject_service.list_workspace_topics(ws, subject_id=s1.id)
+    assert [t.id for t in s1_topics] == [t1.id]
+
+    # Mindmap filtering: Subject / Topic / Outline Set
+    assert {m.id for m in app_ctx.mindmap_service.list_mindmaps(ws, subject_id=s1.id)} == {
+        mm_o1.id,
+        mm_t1.id,
+    }
+    assert {m.id for m in app_ctx.mindmap_service.list_mindmaps(ws, topic_id=t1.id)} == {
+        mm_o1.id,
+        mm_t1.id,
+    }
+    assert [m.id for m in app_ctx.mindmap_service.list_mindmaps(ws, outline_set_id=o1.id)] == [
+        mm_o1.id
+    ]
+    assert [m.id for m in app_ctx.mindmap_service.list_mindmaps(ws, outline_set_id=o2.id)] == [
+        mm_o2.id
+    ]
+
+    # Notes & bookmarks filtering
+    nb_o1 = app_ctx.analytics_service.list_notes_and_bookmarks(ws, outline_set_id=o1.id)
+    assert any("Cấu tạo tim" in x.title for x in nb_o1)
+    assert any(x.title == "Tâm nhĩ phải" for x in nb_o1)
+    assert not any("Krebs" in x.title or x.title == "Acetyl-CoA" for x in nb_o1)
+
+    nb_t1 = app_ctx.analytics_service.list_notes_and_bookmarks(ws, topic_id=t1.id)
+    assert any(x.title == "Động mạch chủ" for x in nb_t1)
+    assert not any(x.title == "Acetyl-CoA" for x in nb_t1)
+
+    # Quiz generation stores scope & list_quiz_sets filters accurately
+    q_o1 = app_ctx.quiz_service.generate_from_mindmaps(ws, [mm_o1.id], title="Đề Tim")
+    q_t1 = app_ctx.quiz_service.generate_from_mindmaps(ws, [mm_t1.id], title="Đề Chủ đề Tuần hoàn")
+    q_o2 = app_ctx.quiz_service.generate_from_mindmaps(ws, [mm_o2.id], title="Đề Hóa sinh")
+
+    assert q_o1.subject_id == s1.id
+    assert q_o1.topic_id == t1.id
+    assert q_o1.outline_set_id == o1.id
+    assert q_t1.outline_set_id is None
+    assert q_t1.topic_id == t1.id
+
+    assert {x.id for x in app_ctx.quiz_service.list_quiz_sets(ws, subject_id=s1.id)} == {
+        q_o1.id,
+        q_t1.id,
+    }
+    assert {x.id for x in app_ctx.quiz_service.list_quiz_sets(ws, topic_id=t1.id)} == {
+        q_o1.id,
+        q_t1.id,
+    }
+    assert [x.id for x in app_ctx.quiz_service.list_quiz_sets(ws, outline_set_id=o1.id)] == [
+        q_o1.id
+    ]
+    assert [x.id for x in app_ctx.quiz_service.list_quiz_sets(ws, outline_set_id=o2.id)] == [
+        q_o2.id
+    ]

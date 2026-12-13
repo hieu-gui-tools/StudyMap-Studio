@@ -118,16 +118,26 @@ class OutlinesPage(QWidget):
         o_btns = QHBoxLayout()
         edit_o_btn = QPushButton("✏ Sửa")
         edit_o_btn.clicked.connect(self._edit_outline)
-        exp_o_btn = QPushButton("📤 Word")
-        exp_o_btn.setToolTip("Xuất toàn bộ bộ đề cương và Mindmap sang Word (.docx)")
-        exp_o_btn.clicked.connect(self._export_outline_word)
         del_o_btn = QPushButton("🗑 Xóa")
         del_o_btn.setObjectName("dangerBtn")
         del_o_btn.clicked.connect(self._delete_outline)
         o_btns.addWidget(edit_o_btn)
-        o_btns.addWidget(exp_o_btn)
         o_btns.addWidget(del_o_btn)
         left_lay.addLayout(o_btns)
+
+        o_exp_btns = QHBoxLayout()
+        exp_o_btn = QPushButton("📄 Xuất Word")
+        exp_o_btn.setToolTip("Xuất toàn bộ bộ đề cương và Mindmap sang Word (.docx)")
+        exp_o_btn.clicked.connect(self._export_outline_word)
+        self.export_outline_json_btn = QPushButton("📱 Xuất JSON")
+        self.export_outline_json_btn.setObjectName("successBtn")
+        self.export_outline_json_btn.setToolTip(
+            "Xuất toàn bộ Mindmap của bộ đề cương thành 1 file JSON để import vào StudyMap Android"
+        )
+        self.export_outline_json_btn.clicked.connect(self._export_outline_json)
+        o_exp_btns.addWidget(exp_o_btn)
+        o_exp_btns.addWidget(self.export_outline_json_btn)
+        left_lay.addLayout(o_exp_btns)
         splitter.addWidget(left_card)
 
         # Center Pane: Question List + KPI + Bulk Paste + Drag-Drop
@@ -676,3 +686,62 @@ class OutlinesPage(QWidget):
             self._selected_outline_id, Path(dest_str), ExportOptions(export_format="docx")
         )
         QMessageBox.information(self, "Xuất Word thành công", f"Đã lưu tại:\n{saved}")
+
+    def _export_outline_json(self) -> None:
+        if not self._selected_outline_id:
+            return
+        _rows, kpi = self._ctx.outline_service.get_outline_questions(self._selected_outline_id)
+        if kpi.total == 0:
+            QMessageBox.information(
+                self, "Bộ đề cương trống", "Bộ đề cương này chưa có câu hỏi nào để xuất JSON."
+            )
+            return
+
+        include_empty = False
+        if kpi.with_mindmap == 0:
+            ans = QMessageBox.question(
+                self,
+                "Chưa có Mindmap chi tiết",
+                f"Bộ đề cương có {kpi.total} câu hỏi nhưng chưa có câu nào gắn Mindmap.\n"
+                "Bạn có muốn xuất sẵn cấu trúc Mindmap khởi đầu (1 node gốc/câu) để import lên Android không?",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            include_empty = True
+
+        cur = next((o for o in self._outlines if o.id == self._selected_outline_id), None)
+        safe = "".join(
+            c if c.isalnum() or c in " _-" else "_"
+            for c in (cur.title if cur else "de_cuong")
+        ).strip()
+        dest_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Xuất JSON Mindmap cả bộ đề cương (Android)",
+            str(self._ctx.paths.exports_dir / f"{safe}_android.json"),
+            "StudyMap Android JSON (*.json)",
+        )
+        if not dest_str:
+            return
+
+        try:
+            res = self._ctx.export_service.export_outline_json(
+                self._selected_outline_id,
+                Path(dest_str),
+                include_empty_questions=include_empty,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể xuất JSON", str(exc))
+            return
+
+        extra = (
+            f"\n(Đã bỏ qua {res.skipped_count} câu chưa tạo Mindmap.)"
+            if res.skipped_count > 0
+            else ""
+        )
+        QMessageBox.information(
+            self,
+            "Xuất JSON thành công",
+            f"Đã xuất {res.exported_count}/{res.total_questions} Mindmap trong bộ đề cương.{extra}\n\n"
+            f"Tệp đã lưu tại:\n{res.file_path}\n\n"
+            "Mở tệp .json này trong StudyMap Android (hoặc nút Import JSON) để học toàn bộ đề cương.",
+        )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -25,9 +26,11 @@ from PySide6.QtWidgets import (
 )
 
 from study_map_studio.learning.quiz_engine import QuizQuestionDTO, QuizSetDTO
+from study_map_studio.services.mindmap_service import MindmapSummaryItem
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.ui.widgets.page_header import PageHeaderBar
+from study_map_studio.ui.widgets.scope_filter_bar import ScopeFilterBar
 
 
 def _clear_layout(layout) -> None:
@@ -52,11 +55,16 @@ class QuizCenterPage(QWidget):
         self.setObjectName("quizPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
+        self._filtered_mindmaps: list[MindmapSummaryItem] = []
         self._quiz_sets: list[QuizSetDTO] = []
         self._active_quiz: QuizSetDTO | None = None
         self._answer_widgets: dict[str, object] = {}
+        self._area_expanded = False
+        self._filter_visible_pref = True
+        self._left_visible_pref = True
 
         outer = QVBoxLayout(self)
+        self._outer_layout = outer
         outer.setContentsMargins(18, 14, 18, 14)
         outer.setSpacing(12)
 
@@ -68,11 +76,16 @@ class QuizCenterPage(QWidget):
         self.header.search_requested.connect(self.open_search_requested.emit)
         outer.addWidget(self.header)
 
+        self.filter_bar = ScopeFilterBar(self._ctx, self)
+        self.filter_bar.filters_changed.connect(self._apply_filters)
+        outer.addWidget(self.filter_bar)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
         outer.addWidget(splitter, 1)
 
         # Left column: Generator + Saved Quiz Sets
         left_card = QFrame()
+        self.left_card = left_card
         left_card.setObjectName("SectionCard")
         l_lay = QVBoxLayout(left_card)
         l_lay.setContentsMargins(14, 12, 14, 12)
@@ -141,9 +154,41 @@ class QuizCenterPage(QWidget):
         r_lay.setContentsMargins(16, 14, 16, 14)
         r_lay.setSpacing(10)
 
+        quiz_top_row = QHBoxLayout()
+        quiz_top_row.setSpacing(6)
         self.quiz_header_lbl = QLabel("Chọn hoặc tạo một bộ đề kiểm tra để bắt đầu làm bài.")
         self.quiz_header_lbl.setObjectName("sectionTitle")
-        r_lay.addWidget(self.quiz_header_lbl)
+        quiz_top_row.addWidget(self.quiz_header_lbl, 1)
+
+        self.toggle_filter_btn = QPushButton("🔎 Lọc")
+        self.toggle_filter_btn.setCheckable(True)
+        self.toggle_filter_btn.setChecked(True)
+        self.toggle_filter_btn.setToolTip("Hiện / ẩn thanh lọc Môn học, Chủ đề và Bộ đề cương")
+        self.toggle_filter_btn.clicked.connect(self._on_toggle_filter_clicked)
+        quiz_top_row.addWidget(self.toggle_filter_btn)
+
+        self.toggle_left_btn = QPushButton("◧ Danh sách đề")
+        self.toggle_left_btn.setCheckable(True)
+        self.toggle_left_btn.setChecked(True)
+        self.toggle_left_btn.setToolTip("Hiện / ẩn cột tạo đề và danh sách bộ đề bên trái")
+        self.toggle_left_btn.clicked.connect(self._on_toggle_left_clicked)
+        quiz_top_row.addWidget(self.toggle_left_btn)
+
+        self.expand_area_btn = QPushButton("⛶ Mở rộng")
+        self.expand_area_btn.setCheckable(True)
+        self.expand_area_btn.setChecked(False)
+        self.expand_area_btn.setToolTip(
+            "Mở rộng vùng làm bài: ẩn tiêu đề, thanh lọc và cột trái (F11)"
+        )
+        self.expand_area_btn.clicked.connect(self.set_quiz_area_expanded)
+        quiz_top_row.addWidget(self.expand_area_btn)
+        r_lay.addLayout(quiz_top_row)
+
+        self._expand_shortcut = QShortcut(QKeySequence("F11"), self)
+        self._expand_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._expand_shortcut.activated.connect(
+            lambda: self.set_quiz_area_expanded(not self._area_expanded)
+        )
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -171,45 +216,142 @@ class QuizCenterPage(QWidget):
         splitter.setSizes([350, 650])
 
     def refresh_data(self) -> None:
-        mms = self._ctx.mindmap_service.list_mindmaps(self._ctx.workspace_id)
+        self.filter_bar.reload_options(self._ctx.workspace_id)
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        mms = self._ctx.mindmap_service.list_mindmaps(
+            self._ctx.workspace_id,
+            subject_id=self.filter_bar.subject_id,
+            topic_id=self.filter_bar.topic_id,
+            outline_set_id=self.filter_bar.outline_set_id,
+        )
+        self._filtered_mindmaps = mms
+
         cur = self.mm_combo.currentData()
         self.mm_combo.blockSignals(True)
         try:
             self.mm_combo.clear()
-            for m in mms:
-                self.mm_combo.addItem(f"{m.title} ({m.node_count} nodes)", m.id)
-            if cur:
-                idx = self.mm_combo.findData(cur)
-                if idx >= 0:
-                    self.mm_combo.setCurrentIndex(idx)
+            if not mms:
+                self.mm_combo.addItem("— Không có Mindmap phù hợp —", None)
+            else:
+                if len(mms) >= 2 and self.filter_bar.has_active_filter:
+                    self.mm_combo.addItem(
+                        f"🌐 Tất cả Mindmap đang lọc ({len(mms)} sơ đồ)",
+                        "__ALL_FILTERED__",
+                    )
+                for m in mms:
+                    self.mm_combo.addItem(f"{m.title} ({m.node_count} nodes)", m.id)
+                if len(mms) >= 2 and not self.filter_bar.has_active_filter:
+                    self.mm_combo.addItem(
+                        f"🌐 Tất cả Mindmap ({len(mms)} sơ đồ)",
+                        "__ALL_FILTERED__",
+                    )
+                if cur:
+                    idx = self.mm_combo.findData(cur)
+                    if idx >= 0:
+                        self.mm_combo.setCurrentIndex(idx)
         finally:
             self.mm_combo.blockSignals(False)
 
-        self._quiz_sets = self._ctx.quiz_service.list_quiz_sets(self._ctx.workspace_id)
+        prev_quiz_id = self._active_quiz.id if self._active_quiz else None
+        self._quiz_sets = self._ctx.quiz_service.list_quiz_sets(
+            self._ctx.workspace_id,
+            subject_id=self.filter_bar.subject_id,
+            topic_id=self.filter_bar.topic_id,
+            outline_set_id=self.filter_bar.outline_set_id,
+        )
+        self.filter_bar.set_count_text(f"{len(mms)} Mindmap • {len(self._quiz_sets)} đề")
+
         self.quiz_list.blockSignals(True)
         try:
             self.quiz_list.clear()
-            for qs in self._quiz_sets:
+            selected_row = 0 if self._quiz_sets else -1
+            for idx, qs in enumerate(self._quiz_sets):
+                scope_line = f"\n   📌 {qs.scope_label}" if qs.scope_label else ""
                 it = QListWidgetItem(
-                    f"📝 {qs.title}\n   {len(qs.questions)} câu • Lượt thi: {qs.attempts_count} • Cao nhất: {qs.best_score}%"
+                    f"📝 {qs.title}{scope_line}\n   {len(qs.questions)} câu • Lượt thi: {qs.attempts_count} • Cao nhất: {qs.best_score}%"
                 )
                 it.setData(Qt.ItemDataRole.UserRole, qs.id)
                 self.quiz_list.addItem(it)
-            if self._quiz_sets:
-                self.quiz_list.setCurrentRow(0)
-                self._active_quiz = self._quiz_sets[0]
+                if prev_quiz_id and qs.id == prev_quiz_id:
+                    selected_row = idx
+            if 0 <= selected_row < len(self._quiz_sets):
+                self.quiz_list.setCurrentRow(selected_row)
+                self._active_quiz = self._quiz_sets[selected_row]
             else:
                 self._active_quiz = None
         finally:
             self.quiz_list.blockSignals(False)
 
         self._render_active_quiz()
+        self._sync_filter_button_badge()
+
+    def set_quiz_area_expanded(self, expanded: bool) -> None:
+        """Expand or restore the quiz runner area by hiding header, filter bar, and left panel."""
+        self._area_expanded = bool(expanded)
+        if self._area_expanded:
+            self.header.setVisible(False)
+            self.filter_bar.setVisible(False)
+            self.left_card.setVisible(False)
+            self._outer_layout.setContentsMargins(8, 6, 8, 6)
+            self._outer_layout.setSpacing(6)
+        else:
+            self.header.setVisible(True)
+            self.filter_bar.setVisible(self._filter_visible_pref)
+            self.left_card.setVisible(self._left_visible_pref)
+            self._outer_layout.setContentsMargins(18, 14, 18, 14)
+            self._outer_layout.setSpacing(12)
+
+        self.expand_area_btn.blockSignals(True)
+        self.expand_area_btn.setChecked(self._area_expanded)
+        self.expand_area_btn.setText("🗗 Thu gọn" if self._area_expanded else "⛶ Mở rộng")
+        self.expand_area_btn.blockSignals(False)
+
+        self.toggle_filter_btn.blockSignals(True)
+        self.toggle_filter_btn.setChecked(False if self._area_expanded else self._filter_visible_pref)
+        self.toggle_filter_btn.blockSignals(False)
+
+        self.toggle_left_btn.blockSignals(True)
+        self.toggle_left_btn.setChecked(False if self._area_expanded else self._left_visible_pref)
+        self.toggle_left_btn.blockSignals(False)
+
+        self._sync_filter_button_badge()
+
+    def _on_toggle_filter_clicked(self, checked: bool) -> None:
+        self._filter_visible_pref = bool(checked)
+        self.filter_bar.setVisible(bool(checked))
+        self._sync_filter_button_badge()
+
+    def _on_toggle_left_clicked(self, checked: bool) -> None:
+        self._left_visible_pref = bool(checked)
+        self.left_card.setVisible(bool(checked))
+
+    def _sync_filter_button_badge(self) -> None:
+        self.toggle_filter_btn.setText(
+            "🔎 Lọc ●"
+            if self.filter_bar.has_active_filter and not self.filter_bar.isVisible()
+            else "🔎 Lọc"
+        )
 
     def _generate_quiz(self) -> None:
         mid = self.mm_combo.currentData()
         if not mid:
             QMessageBox.information(self, "Chưa có Mindmap", "Hãy tạo một Mindmap có node con trước.")
             return
+        if str(mid) == "__ALL_FILTERED__":
+            target_ids = [m.id for m in self._filtered_mindmaps]
+            if not target_ids:
+                QMessageBox.information(
+                    self, "Chưa có Mindmap", "Không có Mindmap nào khớp bộ lọc hiện tại."
+                )
+                return
+            default_scope = self.filter_bar.scope_label or "Tổng hợp"
+            default_title = f"Kiểm tra: {default_scope}"
+        else:
+            target_ids = [str(mid)]
+            default_title = f"Kiểm tra: {self.mm_combo.currentText()}"
+
         q_types: list[str] = []
         if self.chk_mcq.isChecked():
             q_types.append("mcq")
@@ -226,20 +368,23 @@ class QuizCenterPage(QWidget):
         if not q_types:
             q_types = ["mcq", "true_false"]
 
-        title = self.quiz_title_edit.text().strip() or f"Kiểm tra: {self.mm_combo.currentText()}"
+        title = self.quiz_title_edit.text().strip() or default_title
         try:
             created = self._ctx.quiz_service.generate_from_mindmaps(
                 self._ctx.workspace_id,
-                [str(mid)],
+                target_ids,
                 title=title,
                 question_types=q_types,
                 max_questions=int(self.count_spin.value()),
+                subject_id=self.filter_bar.subject_id,
+                topic_id=self.filter_bar.topic_id,
+                outline_set_id=self.filter_bar.outline_set_id,
             )
         except Exception as exc:
             QMessageBox.warning(self, "Không thể tạo đề", str(exc))
             return
 
-        self.refresh_data()
+        self._apply_filters()
         for idx, qs in enumerate(self._quiz_sets):
             if qs.id == created.id:
                 self.quiz_list.setCurrentRow(idx)
@@ -339,8 +484,23 @@ class QuizCenterPage(QWidget):
         for idx, (_prompt, _ok, fb) in enumerate(res.details, start=1):
             lines.append(f"Câu {idx}: {fb}")
         self.result_lbl.setText("\n".join(lines))
-        # Refresh list counts silently
-        self._quiz_sets = self._ctx.quiz_service.list_quiz_sets(self._ctx.workspace_id)
+        # Refresh filtered list counts silently
+        self._quiz_sets = self._ctx.quiz_service.list_quiz_sets(
+            self._ctx.workspace_id,
+            subject_id=self.filter_bar.subject_id,
+            topic_id=self.filter_bar.topic_id,
+            outline_set_id=self.filter_bar.outline_set_id,
+        )
+        for idx, qs in enumerate(self._quiz_sets):
+            if qs.id == res_id if (res_id := self._active_quiz.id) else False:
+                self._active_quiz = qs
+                item = self.quiz_list.item(idx)
+                if item is not None:
+                    scope_line = f"\n   📌 {qs.scope_label}" if qs.scope_label else ""
+                    item.setText(
+                        f"📝 {qs.title}{scope_line}\n   {len(qs.questions)} câu • Lượt thi: {qs.attempts_count} • Cao nhất: {qs.best_score}%"
+                    )
+                break
 
     def _delete_quiz(self) -> None:
         if self._active_quiz is None:

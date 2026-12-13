@@ -84,6 +84,20 @@ class MindmapDocumentController(QObject):
         if self.view_state.selected_node_id:
             self.selection_changed.emit(self.view_state.selected_node_id)
 
+    def clear_document(self) -> None:
+        """Reset controller to empty state when no Mindmap matches active filters."""
+        self.mindmap_id = ""
+        self.title = ""
+        self.status = "draft"
+        self.root_id = ""
+        self.nodes = {}
+        self.view_state = ViewStateData()
+        self.last_layout_boxes = {}
+        self.undo_stack.clear()
+        self._dirty = False
+        self.dirty_changed.emit(False)
+        self.structure_changed.emit()
+
     # --- Tree queries ---
     def children_of(self, node_id: str) -> list[NodeData]:
         children = [nd for nd in self.nodes.values() if nd.parent_id == node_id]

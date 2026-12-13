@@ -51,6 +51,7 @@ data class MindmapDocument(
     val title: String,
     val description: String = "",
     val root: MindmapNode,
+    val subject: String = "",
 )
 
 @Serializable

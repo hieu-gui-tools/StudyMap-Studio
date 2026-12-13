@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -26,6 +27,7 @@ from study_map_studio.mindmap.scene import MindmapScene
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.ui.widgets.page_header import PageHeaderBar
+from study_map_studio.ui.widgets.scope_filter_bar import ScopeFilterBar
 
 
 class StudyCenterPage(QWidget):
@@ -48,11 +50,15 @@ class StudyCenterPage(QWidget):
         self._nodes_reviewed = 0
         self._masked_ids: set[str] = set()
         self._ratings: dict[str, str] = {}
+        self._area_expanded = False
+        self._filter_visible_pref = True
+        self._recall_visible_pref = True
         self._study_timer = QTimer(self)
         self._study_timer.setInterval(1000)
         self._study_timer.timeout.connect(self._tick_timer)
 
         outer = QVBoxLayout(self)
+        self._outer_layout = outer
         outer.setContentsMargins(16, 12, 16, 12)
         outer.setSpacing(10)
 
@@ -64,12 +70,17 @@ class StudyCenterPage(QWidget):
         self.header.search_requested.connect(self.open_search_requested.emit)
         outer.addWidget(self.header)
 
+        self.filter_bar = ScopeFilterBar(self._ctx, self)
+        self.filter_bar.filters_changed.connect(self._apply_filters)
+        outer.addWidget(self.filter_bar)
+
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs, 1)
 
         # --- Tab 1: Interactive Mindmap Study Mode ---
         study_tab = QWidget()
         st_lay = QVBoxLayout(study_tab)
+        self._study_tab_layout = st_lay
         st_lay.setContentsMargins(10, 10, 10, 10)
         st_lay.setSpacing(8)
 
@@ -77,15 +88,15 @@ class StudyCenterPage(QWidget):
         ctrl_card.setObjectName("SubCard")
         c_lay = QHBoxLayout(ctrl_card)
         c_lay.setContentsMargins(10, 8, 10, 8)
-        c_lay.setSpacing(8)
+        c_lay.setSpacing(6)
 
         c_lay.addWidget(QLabel("Mindmap:"))
         self.mm_combo = QComboBox()
-        self.mm_combo.setMinimumWidth(220)
+        self.mm_combo.setMinimumWidth(170)
         self.mm_combo.currentIndexChanged.connect(lambda _i: self._load_selected_mindmap())
         c_lay.addWidget(self.mm_combo, 1)
 
-        c_lay.addWidget(QLabel("Chế độ học:"))
+        c_lay.addWidget(QLabel("Chế độ:"))
         self.mode_combo = QComboBox()
         for k, lbl in (
             ("progressive", "Mở rộng từng tầng (Progressive)"),
@@ -108,10 +119,34 @@ class StudyCenterPage(QWidget):
         self.timer_lbl.setObjectName("badgePill")
         c_lay.addWidget(self.timer_lbl)
 
-        self.session_btn = QPushButton("▶ Bắt đầu phiên học")
+        self.session_btn = QPushButton("▶ Bắt đầu")
+        self.session_btn.setToolTip("Bắt đầu hoặc kết thúc phiên học để lưu thời lượng học")
         self.session_btn.setObjectName("primaryBtn")
         self.session_btn.clicked.connect(self._toggle_session)
         c_lay.addWidget(self.session_btn)
+
+        self.toggle_filter_btn = QPushButton("🔎 Lọc")
+        self.toggle_filter_btn.setCheckable(True)
+        self.toggle_filter_btn.setChecked(True)
+        self.toggle_filter_btn.setToolTip("Hiện / ẩn thanh lọc Môn học, Chủ đề và Bộ đề cương")
+        self.toggle_filter_btn.clicked.connect(self._on_toggle_filter_clicked)
+        c_lay.addWidget(self.toggle_filter_btn)
+
+        self.toggle_recall_btn = QPushButton("◨ Bảng nhớ")
+        self.toggle_recall_btn.setCheckable(True)
+        self.toggle_recall_btn.setChecked(True)
+        self.toggle_recall_btn.setToolTip("Hiện / ẩn bảng Tự kiểm tra ghi nhớ bên phải")
+        self.toggle_recall_btn.clicked.connect(self._on_toggle_recall_clicked)
+        c_lay.addWidget(self.toggle_recall_btn)
+
+        self.expand_area_btn = QPushButton("⛶ Mở rộng")
+        self.expand_area_btn.setCheckable(True)
+        self.expand_area_btn.setChecked(False)
+        self.expand_area_btn.setToolTip(
+            "Mở rộng vùng học tập: ẩn tiêu đề, bộ lọc và thanh tab phía trên (F11)"
+        )
+        self.expand_area_btn.clicked.connect(self.set_study_area_expanded)
+        c_lay.addWidget(self.expand_area_btn)
         st_lay.addWidget(ctrl_card)
 
         # Study Canvas + Recall Right Bar
@@ -119,6 +154,7 @@ class StudyCenterPage(QWidget):
         split.addWidget(self.canvas)
 
         recall_card = QFrame()
+        self.recall_card = recall_card
         recall_card.setObjectName("SectionCard")
         recall_card.setMinimumWidth(290)
         recall_card.setMaximumWidth(370)
@@ -198,7 +234,28 @@ class StudyCenterPage(QWidget):
         self.nb_bm_only.toggled.connect(lambda _c: self._refresh_notes_bookmarks())
         nb_top.addWidget(self.nb_search, 1)
         nb_top.addWidget(self.nb_bm_only)
+
+        self.nb_toggle_filter_btn = QPushButton("🔎 Lọc")
+        self.nb_toggle_filter_btn.setCheckable(True)
+        self.nb_toggle_filter_btn.setChecked(True)
+        self.nb_toggle_filter_btn.setToolTip("Hiện / ẩn thanh lọc Môn học, Chủ đề và Bộ đề cương")
+        self.nb_toggle_filter_btn.clicked.connect(self._on_toggle_filter_clicked)
+        nb_top.addWidget(self.nb_toggle_filter_btn)
+
+        self.nb_expand_btn = QPushButton("⛶ Mở rộng")
+        self.nb_expand_btn.setCheckable(True)
+        self.nb_expand_btn.setChecked(False)
+        self.nb_expand_btn.setToolTip("Mở rộng vùng học tập: ẩn tiêu đề, bộ lọc và thanh tab phía trên (F11)")
+        self.nb_expand_btn.clicked.connect(self.set_study_area_expanded)
+        nb_top.addWidget(self.nb_expand_btn)
+
         nb_lay.addLayout(nb_top)
+
+        self._expand_shortcut = QShortcut(QKeySequence("F11"), self)
+        self._expand_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._expand_shortcut.activated.connect(
+            lambda: self.set_study_area_expanded(not self._area_expanded)
+        )
 
         self.nb_list = QListWidget()
         self.nb_list.itemDoubleClicked.connect(self._open_nb_item)
@@ -228,23 +285,120 @@ class StudyCenterPage(QWidget):
         self.controller.selection_changed.connect(self._on_selection_changed)
 
     def refresh_data(self) -> None:
-        items = self._ctx.mindmap_service.list_mindmaps(self._ctx.workspace_id)
+        self.filter_bar.reload_options(self._ctx.workspace_id)
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        items = self._ctx.mindmap_service.list_mindmaps(
+            self._ctx.workspace_id,
+            subject_id=self.filter_bar.subject_id,
+            topic_id=self.filter_bar.topic_id,
+            outline_set_id=self.filter_bar.outline_set_id,
+        )
+        self.filter_bar.set_count_text(f"{len(items)} Mindmap")
+
         cur_id = self.mm_combo.currentData()
         self.mm_combo.blockSignals(True)
         try:
             self.mm_combo.clear()
-            for it in items:
-                self.mm_combo.addItem(f"{it.title} ({it.node_count} nodes)", it.id)
-            if cur_id:
-                idx = self.mm_combo.findData(cur_id)
-                if idx >= 0:
-                    self.mm_combo.setCurrentIndex(idx)
+            if not items:
+                self.mm_combo.addItem("— Không có Mindmap phù hợp —", None)
+            else:
+                for it in items:
+                    self.mm_combo.addItem(f"{it.title} ({it.node_count} nodes)", it.id)
+                if cur_id:
+                    idx = self.mm_combo.findData(cur_id)
+                    if idx >= 0:
+                        self.mm_combo.setCurrentIndex(idx)
         finally:
             self.mm_combo.blockSignals(False)
 
-        if items and not self.controller.mindmap_id:
+        selected_id = self.mm_combo.currentData()
+        if not selected_id:
+            self._masked_ids.clear()
+            self._ratings.clear()
+            self.branch_combo.blockSignals(True)
+            try:
+                self.branch_combo.clear()
+                self.branch_combo.setVisible(False)
+            finally:
+                self.branch_combo.blockSignals(False)
+            self.controller.clear_document()
+            self.rate_status_lbl.setText("Chưa đánh giá")
+            self.cur_node_lbl.setText("Không có Mindmap nào khớp bộ lọc đang chọn.")
+            self.cur_detail_lbl.setText(
+                "Hãy đổi Môn học / Chủ đề / Bộ đề cương hoặc bấm Xóa lọc."
+            )
+        elif str(selected_id) != self.controller.mindmap_id or not self.controller.mindmap_id:
             self._load_selected_mindmap()
+
         self._refresh_notes_bookmarks()
+        self._sync_filter_button_badge()
+
+    def set_study_area_expanded(self, expanded: bool) -> None:
+        """Expand or restore the study viewport by hiding header, filter bar, and tab bar."""
+        self._area_expanded = bool(expanded)
+        if self._area_expanded:
+            self.header.setVisible(False)
+            self.filter_bar.setVisible(False)
+            self.tabs.tabBar().setVisible(False)
+            self._outer_layout.setContentsMargins(6, 6, 6, 6)
+            self._outer_layout.setSpacing(4)
+            self._study_tab_layout.setContentsMargins(4, 4, 4, 4)
+            self._study_tab_layout.setSpacing(6)
+        else:
+            self.header.setVisible(True)
+            self.tabs.tabBar().setVisible(True)
+            self.filter_bar.setVisible(self._filter_visible_pref)
+            self._outer_layout.setContentsMargins(16, 12, 16, 12)
+            self._outer_layout.setSpacing(10)
+            self._study_tab_layout.setContentsMargins(10, 10, 10, 10)
+            self._study_tab_layout.setSpacing(8)
+
+        exp_text = "🗗 Thu gọn" if self._area_expanded else "⛶ Mở rộng"
+        for btn in (self.expand_area_btn, self.nb_expand_btn):
+            btn.blockSignals(True)
+            btn.setChecked(self._area_expanded)
+            btn.setText(exp_text)
+            btn.blockSignals(False)
+
+        filter_checked = False if self._area_expanded else self._filter_visible_pref
+        for btn in (self.toggle_filter_btn, self.nb_toggle_filter_btn):
+            btn.blockSignals(True)
+            btn.setChecked(filter_checked)
+            btn.blockSignals(False)
+
+        self._sync_filter_button_badge()
+        if self.controller.mindmap_id:
+            QTimer.singleShot(25, self.canvas.fit_to_screen)
+
+    def _on_toggle_filter_clicked(self, checked: bool) -> None:
+        if self._area_expanded and checked:
+            self._filter_visible_pref = True
+            self.filter_bar.setVisible(True)
+        else:
+            self._filter_visible_pref = bool(checked)
+            self.filter_bar.setVisible(bool(checked))
+        for btn in (self.toggle_filter_btn, self.nb_toggle_filter_btn):
+            btn.blockSignals(True)
+            btn.setChecked(bool(checked))
+            btn.blockSignals(False)
+        self._sync_filter_button_badge()
+
+    def _on_toggle_recall_clicked(self, checked: bool) -> None:
+        self._recall_visible_pref = bool(checked)
+        self.recall_card.setVisible(bool(checked))
+        if self.controller.mindmap_id:
+            QTimer.singleShot(25, self.canvas.fit_to_screen)
+
+    def _sync_filter_button_badge(self) -> None:
+        label = (
+            "🔎 Lọc ●"
+            if self.filter_bar.has_active_filter and not self.filter_bar.isVisible()
+            else "🔎 Lọc"
+        )
+        self.toggle_filter_btn.setText(label)
+        self.nb_toggle_filter_btn.setText(label)
 
     def _load_selected_mindmap(self) -> None:
         mid = self.mm_combo.currentData()
@@ -292,6 +446,8 @@ class StudyCenterPage(QWidget):
             self.controller.collapse_all()
             self.controller.expand_to_level(1)
             self._rebuild_scene()
+        if mode == "focus":
+            self.set_study_area_expanded(True)
         QTimer.singleShot(25, self.canvas.fit_to_screen)
 
     def _apply_one_branch(self) -> None:
@@ -383,7 +539,7 @@ class StudyCenterPage(QWidget):
                 mode=str(self.mode_combo.currentData()),
             )
             self._study_timer.start()
-            self.session_btn.setText("⏹ Kết thúc phiên học")
+            self.session_btn.setText("⏹ Kết thúc")
             self.session_btn.setObjectName("dangerBtn")
             self.session_btn.style().unpolish(self.session_btn)
             self.session_btn.style().polish(self.session_btn)
@@ -395,7 +551,7 @@ class StudyCenterPage(QWidget):
                 nodes_reviewed=self._nodes_reviewed,
             )
             self._session_id = None
-            self.session_btn.setText("▶ Bắt đầu phiên học")
+            self.session_btn.setText("▶ Bắt đầu")
             self.session_btn.setObjectName("primaryBtn")
             self.session_btn.style().unpolish(self.session_btn)
             self.session_btn.style().polish(self.session_btn)
@@ -415,6 +571,9 @@ class StudyCenterPage(QWidget):
             self._ctx.workspace_id,
             query=self.nb_search.text(),
             bookmarked_only=self.nb_bm_only.isChecked(),
+            subject_id=self.filter_bar.subject_id,
+            topic_id=self.filter_bar.topic_id,
+            outline_set_id=self.filter_bar.outline_set_id,
         )
         self.nb_list.setUpdatesEnabled(False)
         try:

@@ -26,6 +26,7 @@ import java.util.UUID
 data class ParseImportResult(
     val documents: List<MindmapDocument>,
     val warnings: List<String>,
+    val defaultSubject: String = "",
 )
 
 object JsonMindmapParser {
@@ -90,28 +91,33 @@ object JsonMindmapParser {
             throw IllegalArgumentException("JSON không hợp lệ: ${ex.message}", ex)
         }
 
+        var bundleSubject = ""
         val docs = when (rootElement) {
             is JsonArray -> {
                 require(rootElement.isNotEmpty()) { "Danh sách bài học JSON đang trống." }
                 rootElement.map { parseSingleDocumentElement(it.jsonObject, warnings) }
             }
             is JsonObject -> {
+                bundleSubject = rootElement["subject"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val bundleArr = rootElement["lessons"] ?: rootElement["mindmaps"]
                 if (bundleArr is JsonArray) {
                     require(bundleArr.isNotEmpty()) { "Danh sách bài học trong JSON đang trống." }
-                    bundleArr.map { parseSingleDocumentElement(it.jsonObject, warnings) }
+                    bundleArr.map {
+                        parseSingleDocumentElement(it.jsonObject, warnings, fallbackSubject = bundleSubject)
+                    }
                 } else {
-                    listOf(parseSingleDocumentElement(rootElement, warnings))
+                    listOf(parseSingleDocumentElement(rootElement, warnings, fallbackSubject = bundleSubject))
                 }
             }
             else -> throw IllegalArgumentException("JSON gốc phải là Object hoặc Array.")
         }
-        return ParseImportResult(documents = docs, warnings = warnings)
+        return ParseImportResult(documents = docs, warnings = warnings, defaultSubject = bundleSubject)
     }
 
     private fun parseSingleDocumentElement(
         obj: JsonObject,
         warnings: MutableList<String>,
+        fallbackSubject: String = "",
     ): MindmapDocument {
         val schemaVer = obj["schema_version"]?.jsonPrimitive?.contentOrNull ?: "1.0"
         val rootObj = obj["root"]?.jsonObject
@@ -123,12 +129,15 @@ object JsonMindmapParser {
         val docTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() } ?: rootNode.title
         val desc = obj["description"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+        val docSubject = obj["subject"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackSubject
 
         return MindmapDocument(
             schemaVersion = schemaVer,
             title = docTitle,
             description = desc,
             root = rootNode,
+            subject = docSubject,
         )
     }
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from study_map_studio.core.constants import QuestionStatus
 from study_map_studio.core.exceptions import ValidationError
@@ -239,19 +239,30 @@ class LearningAnalyticsService:
             ]
 
     def list_notes_and_bookmarks(
-        self, workspace_id: str, *, query: str = "", bookmarked_only: bool = False
+        self,
+        workspace_id: str,
+        *,
+        query: str = "",
+        bookmarked_only: bool = False,
+        subject_id: str | None = None,
+        topic_id: str | None = None,
+        outline_set_id: str | None = None,
     ) -> list[NoteBookmarkItem]:
         norm_q = normalize_vi_search(query)
         results: list[NoteBookmarkItem] = []
         with self._db.session_scope() as session:
             # Question notes & favorites
-            subj_ids = list(
-                session.scalars(select(Subject.id).where(Subject.workspace_id == workspace_id))
-            )
+            subj_stmt = select(Subject.id).where(Subject.workspace_id == workspace_id)
+            if subject_id:
+                subj_stmt = subj_stmt.where(Subject.id == subject_id)
+            subj_ids = list(session.scalars(subj_stmt))
             if subj_ids:
-                out_ids = list(
-                    session.scalars(select(OutlineSet.id).where(OutlineSet.subject_id.in_(subj_ids)))
-                )
+                out_stmt = select(OutlineSet.id).where(OutlineSet.subject_id.in_(subj_ids))
+                if topic_id:
+                    out_stmt = out_stmt.where(OutlineSet.topic_id == topic_id)
+                if outline_set_id:
+                    out_stmt = out_stmt.where(OutlineSet.id == outline_set_id)
+                out_ids = list(session.scalars(out_stmt))
                 if out_ids:
                     for q in session.scalars(select(Question).where(Question.outline_set_id.in_(out_ids))):
                         if bookmarked_only and not q.is_favorite:
@@ -272,9 +283,24 @@ class LearningAnalyticsService:
                         )
 
             # Mindmap node notes & bookmarks
-            mm_ids = list(
-                session.scalars(select(Mindmap.id).where(Mindmap.workspace_id == workspace_id))
-            )
+            mm_stmt = select(Mindmap.id).where(Mindmap.workspace_id == workspace_id)
+            if subject_id:
+                mm_stmt = mm_stmt.where(Mindmap.subject_id == subject_id)
+            if topic_id:
+                outline_q_ids = (
+                    select(Question.id)
+                    .join(OutlineSet, Question.outline_set_id == OutlineSet.id)
+                    .where(OutlineSet.topic_id == topic_id)
+                )
+                mm_stmt = mm_stmt.where(
+                    or_(Mindmap.topic_id == topic_id, Mindmap.question_id.in_(outline_q_ids))
+                )
+            if outline_set_id:
+                q_ids_in_outline = select(Question.id).where(
+                    Question.outline_set_id == outline_set_id
+                )
+                mm_stmt = mm_stmt.where(Mindmap.question_id.in_(q_ids_in_outline))
+            mm_ids = list(session.scalars(mm_stmt))
             if mm_ids:
                 for nd in session.scalars(
                     select(MindmapNode).where(MindmapNode.mindmap_id.in_(mm_ids))

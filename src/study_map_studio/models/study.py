@@ -112,6 +112,12 @@ class QuizSet(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     subject_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True
     )
+    topic_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("topics.id", ondelete="SET NULL"), nullable=True
+    )
+    outline_set_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("outline_sets.id", ondelete="SET NULL"), nullable=True
+    )
     mindmap_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("mindmaps.id", ondelete="SET NULL"), nullable=True
     )

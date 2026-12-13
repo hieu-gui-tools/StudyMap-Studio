@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import select
 
 from study_map_studio.core.exceptions import ValidationError
+from study_map_studio.database.base import utc_now
 from study_map_studio.database.database import DatabaseManager
 from study_map_studio.export.docx_exporter import export_mindmap_docx, export_outline_set_docx
 from study_map_studio.export.image_exporter import export_mindmap_png
@@ -17,6 +19,7 @@ from study_map_studio.export.svg_exporter import export_mindmap_svg
 from study_map_studio.models.export import ExportHistory
 from study_map_studio.models.outline import OutlineSet
 from study_map_studio.models.subject import Subject
+from study_map_studio.models.topic import Topic
 from study_map_studio.services.mindmap_service import MindmapAggregate, MindmapService
 from study_map_studio.services.outline_service import OutlineService
 
@@ -29,6 +32,14 @@ class ExportHistoryItem:
     file_path: str
     file_size: int
     created_at_text: str
+
+
+@dataclass(slots=True)
+class OutlineJsonExportResult:
+    file_path: Path
+    exported_count: int
+    skipped_count: int
+    total_questions: int
 
 
 class ExportService:
@@ -113,6 +124,106 @@ class ExportService:
             file_path=out,
         )
         return out
+
+    def export_outline_json(
+        self,
+        outline_set_id: str,
+        dest_path: Path,
+        *,
+        include_empty_questions: bool = False,
+    ) -> OutlineJsonExportResult:
+        """Export all Mindmaps of an OutlineSet as a single StudyMap Android JSON bundle."""
+        with self._db.session_scope() as session:
+            outline = session.get(OutlineSet, outline_set_id)
+            if outline is None:
+                raise ValidationError("Không tìm thấy bộ đề cương.")
+            subj = session.get(Subject, outline.subject_id)
+            topic = session.get(Topic, outline.topic_id) if outline.topic_id else None
+            outline_title = outline.title
+            outline_description = outline.description
+            subject_name = subj.name if subj else ""
+            topic_name = topic.name if topic else ""
+
+        rows, _ = self._out_svc.get_outline_questions(outline_set_id)
+        lessons: list[dict] = []
+        skipped_count = 0
+
+        for q in rows:
+            if q.mindmap_id:
+                schema_doc = self._mm_svc.export_schema_document(q.mindmap_id)
+                item = schema_doc.model_dump(mode="json")
+                if not item.get("description"):
+                    item["description"] = (
+                        f"Môn: {subject_name} • Bộ đề cương: {outline_title}"
+                        if subject_name
+                        else outline_title
+                    )
+                item["subject"] = subject_name
+                item["outline_title"] = outline_title
+                item["question_number"] = q.question_number
+                lessons.append(item)
+            elif include_empty_questions:
+                lessons.append(
+                    {
+                        "schema_version": "1.0",
+                        "title": f"{q.question_number}: {q.title}",
+                        "description": (
+                            f"Môn: {subject_name} • Bộ đề cương: {outline_title}"
+                            if subject_name
+                            else outline_title
+                        ),
+                        "subject": subject_name,
+                        "outline_title": outline_title,
+                        "question_number": q.question_number,
+                        "root": {
+                            "id": f"q_{q.id[:8]}",
+                            "title": f"{q.question_number}: {q.title}",
+                            "summary": q.content or "",
+                            "detail": "",
+                            "keywords": [],
+                            "source_refs": [],
+                            "notes": q.notes or "",
+                            "children": [],
+                        },
+                    }
+                )
+            else:
+                skipped_count += 1
+
+        if not lessons:
+            raise ValidationError(
+                "Bộ đề cương này chưa có câu hỏi nào gắn Mindmap để xuất JSON."
+            )
+
+        bundle = {
+            "schema_version": "1.0",
+            "bundle_type": "outline_set",
+            "outline_title": outline_title,
+            "subject": subject_name,
+            "topic": topic_name,
+            "description": outline_description,
+            "exported_at": utc_now().isoformat(),
+            "total_questions": len(rows),
+            "mindmap_count": len(lessons),
+            "lessons": lessons,
+        }
+        out = Path(dest_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        self._record_history(
+            mindmap_id=None,
+            outline_set_id=outline_set_id,
+            export_format="json",
+            scope="outline_set",
+            file_path=out,
+        )
+        return OutlineJsonExportResult(
+            file_path=out,
+            exported_count=len(lessons),
+            skipped_count=skipped_count,
+            total_questions=len(rows),
+        )
 
     def _record_history(
         self,

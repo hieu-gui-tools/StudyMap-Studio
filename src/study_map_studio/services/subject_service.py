@@ -20,6 +20,15 @@ from study_map_studio.repositories.workspace_repo import WorkspaceRepository
 
 
 @dataclass(slots=True)
+class TopicFilterItem:
+    id: str
+    subject_id: str
+    subject_name: str
+    course_id: str | None
+    name: str
+
+
+@dataclass(slots=True)
 class SubjectOverview:
     id: str
     workspace_id: str
@@ -241,6 +250,33 @@ class SubjectService:
             session.delete(course)
 
     # --- Topics ---
+    def list_workspace_topics(
+        self, workspace_id: str, subject_id: str | None = None
+    ) -> list[TopicFilterItem]:
+        """List non-archived workspace topics across subjects for filter dropdowns."""
+        with self._db.session_scope() as session:
+            stmt = (
+                select(Topic, Subject.name)
+                .join(Subject, Topic.subject_id == Subject.id)
+                .where(
+                    Subject.workspace_id == workspace_id,
+                    Subject.is_archived.is_(False),
+                )
+            )
+            if subject_id:
+                stmt = stmt.where(Topic.subject_id == subject_id)
+            stmt = stmt.order_by(Subject.sort_order, Topic.sort_order, Topic.created_at)
+            return [
+                TopicFilterItem(
+                    id=t.id,
+                    subject_id=t.subject_id,
+                    subject_name=subj_name,
+                    course_id=t.course_id,
+                    name=t.name,
+                )
+                for t, subj_name in session.execute(stmt).all()
+            ]
+
     def list_topics(self, subject_id: str, course_id: str | None = None) -> list[Topic]:
         with self._db.session_scope() as session:
             return self._repo.list_topics(session, subject_id, course_id=course_id)
