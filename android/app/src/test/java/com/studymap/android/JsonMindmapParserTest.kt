@@ -48,7 +48,7 @@ class JsonMindmapParserTest {
         assertEquals("Đề cương ôn tập cuối kỳ", doc.description)
         assertEquals(2, doc.root.sourceRefs.size)
         assertEquals("Giáo trình Sinh lý học tr. 42", doc.root.sourceRefs[0].title)
-        assertEquals(43, doc.root.sourceRefs[1].page)
+        assertEquals("43", doc.root.sourceRefs[1].page)
         assertEquals(1, doc.root.children.size)
         assertEquals("Thông khí phổi", doc.root.children[0].title)
     }
@@ -99,7 +99,7 @@ class JsonMindmapParserTest {
                 summary = "4 buồng tim",
                 detail = "Tâm nhĩ và tâm thất",
                 keywords = listOf("tim", "van tim"),
-                sourceRefs = listOf(SourceRefItem(file = "giai_phau.pdf", page = 12, title = "Tim")),
+                sourceRefs = listOf(SourceRefItem(title = "Giải phẫu học", page = "12", chapter = "Tim")),
                 notes = "Chú ý van hai lá",
                 children = listOf(
                     MindmapNode(id = "c1", title = "Tâm nhĩ phải"),
@@ -113,7 +113,8 @@ class JsonMindmapParserTest {
         assertEquals(original.title, reparsed.title)
         assertEquals(2, reparsed.root.children.size)
         assertEquals("Chú ý van hai lá", reparsed.root.notes)
-        assertEquals("giai_phau.pdf", reparsed.root.sourceRefs.single().file)
+        assertEquals("Giải phẫu học", reparsed.root.sourceRefs.single().title)
+        assertEquals("12", reparsed.root.sourceRefs.single().page)
     }
 
     @Test

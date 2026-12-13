@@ -59,17 +59,17 @@ class HorizontalTreeLayoutEngineTest {
                 val overlapsX = a.x < b.right && a.right > b.x
                 val overlapsY = a.y < b.bottom && a.bottom > b.y
                 assertFalse(
-                    "Nodes ${a.node.id} and ${b.node.id} overlap!",
+                    "Nodes ${a.nodeId} and ${b.nodeId} overlap!",
                     overlapsX && overlapsY,
                 )
             }
         }
 
         for (edge in result.edges) {
-            val parentBox = result.boxes.getValue(edge.fromId)
-            val childBox = result.boxes.getValue(edge.toId)
+            val parentBox = result.boxes.getValue(edge.parentId)
+            val childBox = result.boxes.getValue(edge.childId)
             assertTrue(
-                "Child ${edge.toId} must lie to the right of parent ${edge.fromId}",
+                "Child ${edge.childId} must lie to the right of parent ${edge.parentId}",
                 childBox.x > parentBox.right,
             )
         }
