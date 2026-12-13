@@ -338,6 +338,8 @@ class StudyMapMainWindow(FluentWindow):
         self.outlines_page.refresh_data()
         self.study_center_page.refresh_data()
         self.quiz_page.refresh_data()
+        self.mindmap_page.refresh_mindmap_list()
+        self.settings_page.sync_from_config()
 
     def _open_subject(self, subject_id: str) -> None:
         self.subjects_page.select_subject(subject_id)

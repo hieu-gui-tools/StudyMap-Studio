@@ -191,4 +191,30 @@ class JsonMindmapParserTest {
         assertEquals("Đề cương ôn tập cuối kỳ", decoded.document.outlineTitle)
         assertEquals("Sinh lý học", decoded.document.subject)
     }
+
+    @Test
+    fun parseAndSerialize_preservesFavoriteAndOrderIndex() {
+        val raw = """
+            {
+              "schema_version": "1.0",
+              "title": "Câu 05. Điều hòa hô hấp",
+              "subject": "Sinh lý học",
+              "order_index": 5,
+              "is_favorite": true,
+              "root": {
+                "id": "r5",
+                "title": "Câu 05. Điều hòa hô hấp",
+                "children": []
+              }
+            }
+        """.trimIndent()
+        val parsed = JsonMindmapParser.parseImportPayload(raw).documents.single()
+        assertEquals(5, parsed.orderIndex)
+        assertTrue(parsed.isFavorite)
+
+        val reSerialized = JsonMindmapParser.serializeToSchemaJson(parsed)
+        val roundTripped = JsonMindmapParser.parseImportPayload(reSerialized).documents.single()
+        assertEquals(5, roundTripped.orderIndex)
+        assertTrue(roundTripped.isFavorite)
+    }
 }

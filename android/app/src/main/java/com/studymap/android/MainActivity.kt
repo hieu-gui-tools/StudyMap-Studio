@@ -79,7 +79,9 @@ class MainActivity : ComponentActivity() {
                                 onSelectNode = { viewModel.selectNode(it) },
                                 onToggleHideReveal = { viewModel.toggleHideRevealMode() },
                                 onRevealAll = { viewModel.revealAllMasked() },
-                                onSelectTheme = { viewModel.setMindmapTheme(it) },
+                                onSelectTheme = { viewModel.setGlobalMindmapTheme(it) },
+                                onToggleFavorite = { viewModel.toggleActiveLessonFavorite() },
+                                onNavigateLesson = { viewModel.openAdjacentLesson(it) },
                                 onSearchQueryChange = { viewModel.setInMapSearch(it) },
                                 onStepSearch = { viewModel.stepInMapSearch(it) },
                                 onSaveNodeNote = { nid, note -> viewModel.saveNodeNote(nid, note) },
@@ -91,7 +93,8 @@ class MainActivity : ComponentActivity() {
                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                 onSelectSubject = { viewModel.selectSubjectFilter(it) },
                                 onSelectOutline = { viewModel.selectOutlineFilter(it) },
-                                onSelectStatus = { viewModel.selectStatusFilter(it) },
+                                onSelectListFilter = { viewModel.selectListFilter(it) },
+                                onSelectGlobalTheme = { viewModel.setGlobalMindmapTheme(it) },
                                 onToggleTheme = { viewModel.toggleDarkMode() },
                                 onSeedDemo = { viewModel.seedDemoLesson() },
                                 onPickJsonFile = {
@@ -114,13 +117,12 @@ class MainActivity : ComponentActivity() {
                                 onToggleFavorite = { lesson ->
                                     viewModel.updateLessonMeta(lesson.id, isFavorite = !lesson.isFavorite)
                                 },
-                                onUpdateLessonMeta = { id, title, subj, outline, st ->
+                                onUpdateLessonMeta = { id, title, subj, outline ->
                                     viewModel.updateLessonMeta(
                                         lessonId = id,
                                         title = title,
                                         subject = subj,
                                         outlineTitle = outline,
-                                        status = st,
                                     )
                                 },
                                 onShareLessonJson = { lesson -> shareJson(lesson.id, lesson.title) },

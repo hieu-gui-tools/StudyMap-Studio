@@ -53,6 +53,7 @@ class StudyCenterPage(QWidget):
         self._area_expanded = False
         self._filter_visible_pref = True
         self._recall_visible_pref = True
+        self._filtered_items = []
         self._study_timer = QTimer(self)
         self._study_timer.setInterval(1000)
         self._study_timer.timeout.connect(self._tick_timer)
@@ -91,10 +92,29 @@ class StudyCenterPage(QWidget):
         c_lay.setSpacing(6)
 
         c_lay.addWidget(QLabel("Mindmap:"))
+        self.prev_mm_btn = QPushButton("◀")
+        self.prev_mm_btn.setToolTip("Chuyển nhanh về câu / Mindmap trước")
+        self.prev_mm_btn.setFixedWidth(34)
+        self.prev_mm_btn.clicked.connect(lambda: self._step_mindmap(-1))
+        c_lay.addWidget(self.prev_mm_btn)
+
         self.mm_combo = QComboBox()
-        self.mm_combo.setMinimumWidth(170)
+        self.mm_combo.setMinimumWidth(160)
         self.mm_combo.currentIndexChanged.connect(lambda _i: self._load_selected_mindmap())
         c_lay.addWidget(self.mm_combo, 1)
+
+        self.next_mm_btn = QPushButton("▶")
+        self.next_mm_btn.setToolTip("Chuyển nhanh sang câu / Mindmap tiếp theo")
+        self.next_mm_btn.setFixedWidth(34)
+        self.next_mm_btn.clicked.connect(lambda: self._step_mindmap(1))
+        c_lay.addWidget(self.next_mm_btn)
+
+        self.star_mm_btn = QPushButton("☆")
+        self.star_mm_btn.setCheckable(True)
+        self.star_mm_btn.setFixedWidth(36)
+        self.star_mm_btn.setToolTip("Đánh dấu sao ★ câu quan trọng / khó để ôn riêng")
+        self.star_mm_btn.clicked.connect(self._toggle_current_star)
+        c_lay.addWidget(self.star_mm_btn)
 
         c_lay.addWidget(QLabel("Chế độ:"))
         self.mode_combo = QComboBox()
@@ -294,7 +314,9 @@ class StudyCenterPage(QWidget):
             subject_id=self.filter_bar.subject_id,
             topic_id=self.filter_bar.topic_id,
             outline_set_id=self.filter_bar.outline_set_id,
+            starred_only=self.filter_bar.starred_only,
         )
+        self._filtered_items = items
         self.filter_bar.set_count_text(f"{len(items)} Mindmap")
 
         cur_id = self.mm_combo.currentData()
@@ -305,7 +327,8 @@ class StudyCenterPage(QWidget):
                 self.mm_combo.addItem("— Không có Mindmap phù hợp —", None)
             else:
                 for it in items:
-                    self.mm_combo.addItem(f"{it.title} ({it.node_count} nodes)", it.id)
+                    prefix = "★ " if it.is_favorite else ""
+                    self.mm_combo.addItem(f"{prefix}{it.title} ({it.node_count} nodes)", it.id)
                 if cur_id:
                     idx = self.mm_combo.findData(cur_id)
                     if idx >= 0:
@@ -329,11 +352,55 @@ class StudyCenterPage(QWidget):
             self.cur_detail_lbl.setText(
                 "Hãy đổi Môn học / Chủ đề / Bộ đề cương hoặc bấm Xóa lọc."
             )
-        elif str(selected_id) != self.controller.mindmap_id or not self.controller.mindmap_id:
-            self._load_selected_mindmap()
+        else:
+            cur_item = next((it for it in items if it.id == str(selected_id)), None)
+            if (
+                str(selected_id) != self.controller.mindmap_id
+                or not self.controller.mindmap_id
+                or (
+                    cur_item is not None
+                    and (
+                        cur_item.title != self.controller.title
+                        or cur_item.theme_id != self.controller.view_state.theme_id
+                    )
+                )
+            ):
+                self._load_selected_mindmap()
 
+        self._sync_nav_and_star_buttons()
         self._refresh_notes_bookmarks()
         self._sync_filter_button_badge()
+
+    def _sync_nav_and_star_buttons(self) -> None:
+        mid = self.mm_combo.currentData()
+        has_valid = bool(mid) and len(self._filtered_items) > 0
+        idx = self.mm_combo.currentIndex() if has_valid else -1
+        self.prev_mm_btn.setEnabled(has_valid and idx > 0)
+        self.next_mm_btn.setEnabled(has_valid and idx < self.mm_combo.count() - 1)
+        cur_item = next((it for it in self._filtered_items if it.id == str(mid)), None)
+        is_fav = bool(cur_item.is_favorite) if cur_item else False
+        self.star_mm_btn.setEnabled(has_valid)
+        self.star_mm_btn.blockSignals(True)
+        try:
+            self.star_mm_btn.setChecked(is_fav)
+            self.star_mm_btn.setText("★" if is_fav else "☆")
+        finally:
+            self.star_mm_btn.blockSignals(False)
+
+    def _step_mindmap(self, delta: int) -> None:
+        if not self._filtered_items:
+            return
+        nxt = self.mm_combo.currentIndex() + delta
+        if 0 <= nxt < self.mm_combo.count() and self.mm_combo.itemData(nxt):
+            self.mm_combo.setCurrentIndex(nxt)
+
+    def _toggle_current_star(self) -> None:
+        mid = self.mm_combo.currentData()
+        if not mid:
+            return
+        self._ctx.mindmap_service.toggle_mindmap_favorite(str(mid))
+        self._ctx.event_bus.mindmap_changed.emit(str(mid))
+        self._apply_filters()
 
     def set_study_area_expanded(self, expanded: bool) -> None:
         """Expand or restore the study viewport by hiding header, filter bar, and tab bar."""
@@ -423,6 +490,7 @@ class StudyCenterPage(QWidget):
         finally:
             self.branch_combo.blockSignals(False)
 
+        self._sync_nav_and_star_buttons()
         self._apply_study_mode()
 
     def _apply_study_mode(self) -> None:

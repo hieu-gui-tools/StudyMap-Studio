@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -31,6 +32,19 @@ from study_map_studio.models.subject import Subject
 from study_map_studio.models.topic import Topic
 from study_map_studio.repositories.mindmap_repo import MindmapRepository
 from study_map_studio.repositories.workspace_repo import WorkspaceRepository
+from study_map_studio.utils.text import normalize_vi_search
+
+_LEADING_NUM_RE = re.compile(r"^(?:cau|bai|phan|chuong)?\s*0*(\d+)(?:\s*[:.\-)]|\s+|$)")
+
+
+def _extract_leading_number(title: str) -> int | None:
+    m = _LEADING_NUM_RE.match(normalize_vi_search(title))
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
 
 
 @dataclass(slots=True)
@@ -78,6 +92,8 @@ class MindmapSummaryItem:
     topic_name: str = ""
     outline_set_id: str | None = None
     outline_set_title: str = ""
+    is_favorite: bool = False
+    order_index: int = 0
 
 
 @dataclass(slots=True)
@@ -180,6 +196,7 @@ class MindmapService:
         subject_id: str | None = None,
         topic_id: str | None = None,
         outline_set_id: str | None = None,
+        starred_only: bool = False,
     ) -> list[MindmapSummaryItem]:
         with self._db.session_scope() as session:
             mindmaps = self._repo.list_mindmaps(
@@ -188,6 +205,7 @@ class MindmapService:
                 subject_id=subject_id,
                 topic_id=topic_id,
                 outline_set_id=outline_set_id,
+                starred_only=starred_only,
             )
             subj_map = {
                 s.id: s.name
@@ -204,14 +222,29 @@ class MindmapService:
                     counts[mid] = int(cnt)
 
             q_ids = [m.question_id for m in mindmaps if m.question_id]
-            q_to_outline: dict[str, str] = {}
+            q_info_map: dict[str, tuple[str, int, bool]] = {}
             if q_ids:
-                for qid, oid in session.execute(
-                    select(Question.id, Question.outline_set_id).where(Question.id.in_(q_ids))
+                for qid, oid, q_ord, q_fav in session.execute(
+                    select(
+                        Question.id,
+                        Question.outline_set_id,
+                        Question.order_index,
+                        Question.is_favorite,
+                    ).where(Question.id.in_(q_ids))
                 ).all():
-                    q_to_outline[qid] = oid
+                    q_info_map[qid] = (oid, int(q_ord), bool(q_fav))
 
-            outline_ids = list({oid for oid in q_to_outline.values() if oid})
+            root_ids = [m.root_node_id for m in mindmaps if not m.question_id and m.root_node_id]
+            root_bm_map: dict[str, bool] = {}
+            if root_ids:
+                for nid, is_bm in session.execute(
+                    select(MindmapNode.id, MindmapNode.is_bookmarked).where(
+                        MindmapNode.id.in_(root_ids)
+                    )
+                ).all():
+                    root_bm_map[nid] = bool(is_bm)
+
+            outline_ids = list({info[0] for info in q_info_map.values() if info[0]})
             outline_map: dict[str, tuple[str, str | None]] = {}
             if outline_ids:
                 for oid, otitle, otid in session.execute(
@@ -231,32 +264,88 @@ class MindmapService:
                 ).all():
                     topic_map[tid] = tname
 
-            items: list[MindmapSummaryItem] = []
-            for m in mindmaps:
-                oid = q_to_outline.get(m.question_id or "")
+            items: list[tuple[tuple[int, int, str], MindmapSummaryItem]] = []
+            for idx, m in enumerate(mindmaps):
+                q_info = q_info_map.get(m.question_id or "")
+                oid = q_info[0] if q_info else None
+                q_order = q_info[1] if q_info else 0
+                is_fav = q_info[2] if q_info else root_bm_map.get(m.root_node_id or "", False)
                 o_info = outline_map.get(oid) if oid else None
                 eff_topic_id = m.topic_id or (o_info[1] if o_info else None)
+                leading_num = _extract_leading_number(m.title)
+                if q_info is not None:
+                    sort_key = (0, q_order if q_order > 0 else (leading_num or 10**6), normalize_vi_search(m.title))
+                elif leading_num is not None:
+                    sort_key = (0, leading_num, normalize_vi_search(m.title))
+                else:
+                    sort_key = (1, idx, normalize_vi_search(m.title))
+
                 items.append(
-                    MindmapSummaryItem(
-                        id=m.id,
-                        title=m.title,
-                        description=m.description,
-                        subject_id=m.subject_id,
-                        subject_name=subj_map.get(m.subject_id or "", "Độc lập"),
-                        topic_id=eff_topic_id,
-                        question_id=m.question_id,
-                        status=m.status,
-                        theme_id=m.theme_id,
-                        node_count=counts.get(m.id, 0),
-                        updated_at_text=m.updated_at.astimezone().strftime("%d/%m/%Y %H:%M")
-                        if m.updated_at
-                        else "",
-                        topic_name=topic_map.get(eff_topic_id or "", ""),
-                        outline_set_id=oid,
-                        outline_set_title=o_info[0] if o_info else "",
+                    (
+                        sort_key,
+                        MindmapSummaryItem(
+                            id=m.id,
+                            title=m.title,
+                            description=m.description,
+                            subject_id=m.subject_id,
+                            subject_name=subj_map.get(m.subject_id or "", "Độc lập"),
+                            topic_id=eff_topic_id,
+                            question_id=m.question_id,
+                            status=m.status,
+                            theme_id=m.theme_id,
+                            node_count=counts.get(m.id, 0),
+                            updated_at_text=m.updated_at.astimezone().strftime("%d/%m/%Y %H:%M")
+                            if m.updated_at
+                            else "",
+                            topic_name=topic_map.get(eff_topic_id or "", ""),
+                            outline_set_id=oid,
+                            outline_set_title=o_info[0] if o_info else "",
+                            is_favorite=is_fav,
+                            order_index=q_order,
+                        ),
                     )
                 )
-            return items
+            items.sort(key=lambda pair: pair[0])
+            return [pair[1] for pair in items]
+
+    def toggle_mindmap_favorite(self, mindmap_id: str) -> bool:
+        """Toggle starred/important flag on linked Question or root MindmapNode."""
+        with self._db.session_scope() as session:
+            mm = self._repo.get_mindmap(session, mindmap_id)
+            if mm is None:
+                raise NotFoundError("Không tìm thấy Mindmap.")
+            if mm.question_id:
+                q = session.get(Question, mm.question_id)
+                if q is not None:
+                    q.is_favorite = not bool(q.is_favorite)
+                    session.flush()
+                    return bool(q.is_favorite)
+            if mm.root_node_id:
+                root_nd = session.get(MindmapNode, mm.root_node_id)
+                if root_nd is not None:
+                    root_nd.is_bookmarked = not bool(root_nd.is_bookmarked)
+                    session.flush()
+                    return bool(root_nd.is_bookmarked)
+            return False
+
+    def apply_theme_to_all(self, workspace_id: str, theme_id: str) -> int:
+        """Apply a global Mindmap theme across all mindmaps and view states in workspace."""
+        cleaned_theme = theme_id.strip() or "ocean_blue"
+        with self._db.session_scope() as session:
+            mindmaps = list(
+                session.scalars(select(Mindmap).where(Mindmap.workspace_id == workspace_id))
+            )
+            if not mindmaps:
+                return 0
+            mm_ids = [m.id for m in mindmaps]
+            for m in mindmaps:
+                m.theme_id = cleaned_theme
+            for vs in session.scalars(
+                select(MindmapViewState).where(MindmapViewState.mindmap_id.in_(mm_ids))
+            ):
+                vs.theme_id = cleaned_theme
+            session.flush()
+            return len(mindmaps)
 
     def load_mindmap(self, mindmap_id: str) -> MindmapAggregate:
         with self._db.session_scope() as session:

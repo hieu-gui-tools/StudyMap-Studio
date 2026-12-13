@@ -53,6 +53,8 @@ data class MindmapDocument(
     val root: MindmapNode,
     val subject: String = "",
     val outlineTitle: String = "",
+    val orderIndex: Int = 0,
+    val isFavorite: Boolean = false,
 )
 
 @Serializable
@@ -98,6 +100,8 @@ data class StoredLessonFile(
     val themeId: String = "ocean_blue",
     val expandedNodeIds: List<String> = emptyList(),
     val sourceFileName: String = "",
+    val orderIndex: Int = 0,
+    val lastViewedAtMillis: Long = 0L,
     val importedAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
     val root: StoredMindmapNode,
@@ -114,6 +118,8 @@ data class LessonRecord(
     val themeId: String,
     val expandedNodeIds: Set<String>,
     val sourceFileName: String,
+    val orderIndex: Int = 0,
+    val lastViewedAtMillis: Long = 0L,
     val importedAtMillis: Long,
     val updatedAtMillis: Long,
     val document: MindmapDocument,

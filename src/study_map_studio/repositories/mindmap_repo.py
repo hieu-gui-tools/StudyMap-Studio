@@ -36,6 +36,7 @@ class MindmapRepository:
         subject_id: str | None = None,
         topic_id: str | None = None,
         outline_set_id: str | None = None,
+        starred_only: bool = False,
     ) -> list[Mindmap]:
         stmt = select(Mindmap).where(Mindmap.workspace_id == workspace_id)
         if subject_id:
@@ -57,6 +58,15 @@ class MindmapRepository:
                 Question.outline_set_id == outline_set_id
             )
             stmt = stmt.where(Mindmap.question_id.in_(q_ids_in_outline))
+        if starred_only:
+            fav_q_ids = select(Question.id).where(Question.is_favorite.is_(True))
+            bm_root_ids = select(MindmapNode.id).where(MindmapNode.is_bookmarked.is_(True))
+            stmt = stmt.where(
+                or_(
+                    Mindmap.question_id.in_(fav_q_ids),
+                    Mindmap.root_node_id.in_(bm_root_ids),
+                )
+            )
         stmt = stmt.order_by(Mindmap.updated_at.desc())
         return list(session.scalars(stmt))
 

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -76,7 +77,8 @@ import com.studymap.android.data.ImportConflictMode
 import com.studymap.android.data.ParseImportResult
 import com.studymap.android.data.SubjectImportAnalysis
 import com.studymap.android.model.LessonRecord
-import com.studymap.android.model.LessonStatus
+import com.studymap.android.ui.theme.MindmapThemes
+import com.studymap.android.ui.viewmodel.LessonListFilter
 import com.studymap.android.ui.viewmodel.StudyMapUiState
 import com.studymap.android.ui.viewmodel.SubjectSummary
 
@@ -87,7 +89,8 @@ fun LessonListScreen(
     onSearchChange: (String) -> Unit,
     onSelectSubject: (String?) -> Unit,
     onSelectOutline: (String?) -> Unit,
-    onSelectStatus: (LessonStatus?) -> Unit,
+    onSelectListFilter: (LessonListFilter) -> Unit,
+    onSelectGlobalTheme: (String) -> Unit,
     onToggleTheme: () -> Unit,
     onSeedDemo: () -> Unit,
     onPickJsonFile: () -> Unit,
@@ -98,12 +101,13 @@ fun LessonListScreen(
     onToggleShowHidden: (Boolean) -> Unit,
     onOpenLesson: (String) -> Unit,
     onToggleFavorite: (LessonRecord) -> Unit,
-    onUpdateLessonMeta: (String, String, String, String, LessonStatus) -> Unit,
+    onUpdateLessonMeta: (String, String, String, String) -> Unit,
     onShareLessonJson: (LessonRecord) -> Unit,
     onDeleteLesson: (String) -> Unit,
 ) {
     var showImportSheet by remember { mutableStateOf(false) }
     var showManageSubjects by remember { mutableStateOf(false) }
+    var showGlobalThemeMenu by remember { mutableStateOf(false) }
     var editingLesson by remember { mutableStateOf<LessonRecord?>(null) }
     var deletingLesson by remember { mutableStateOf<LessonRecord?>(null) }
     var deletingSubject by remember { mutableStateOf<SubjectSummary?>(null) }
@@ -122,6 +126,31 @@ fun LessonListScreen(
                     }
                 },
                 actions = {
+                    Box {
+                        IconButton(onClick = { showGlobalThemeMenu = true }) {
+                            Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap (toàn cục)")
+                        }
+                        DropdownMenu(
+                            expanded = showGlobalThemeMenu,
+                            onDismissRequest = { showGlobalThemeMenu = false },
+                        ) {
+                            MindmapThemes.all.forEach { th ->
+                                val active = th.id == state.globalThemeId
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (active) "✓ ${th.name}" else th.name,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        showGlobalThemeMenu = false
+                                        onSelectGlobalTheme(th.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = { showManageSubjects = true }) {
                         Icon(Icons.Default.Tune, contentDescription = "Quản lý môn học")
                     }
@@ -154,8 +183,8 @@ fun LessonListScreen(
             // KPI strip (reflects visible subjects)
             val visible = state.visibleLessons
             val total = visible.size
-            val mastered = visible.count { it.status == LessonStatus.MASTERED }
-            val review = visible.count { it.status == LessonStatus.NEEDS_REVIEW }
+            val starredCount = visible.count { it.isFavorite }
+            val recentCount = visible.count { it.lastViewedAtMillis > 0L }
             val totalNodes = visible.sumOf { it.nodeCount }
 
             Row(
@@ -163,8 +192,8 @@ fun LessonListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KpiPill("Bài học", total.toString(), Modifier.weight(1f))
-                KpiPill("Đã thuộc", mastered.toString(), Modifier.weight(1f))
-                KpiPill("Cần ôn", review.toString(), Modifier.weight(1f))
+                KpiPill("Quan trọng ★", starredCount.toString(), Modifier.weight(1f))
+                KpiPill("Gần đây", recentCount.toString(), Modifier.weight(1f))
                 KpiPill("Tổng node", totalNodes.toString(), Modifier.weight(1f))
             }
 
@@ -295,7 +324,7 @@ fun LessonListScreen(
                 }
             }
 
-            // Status Filter Chips
+            // View Mode Filter Chips (Tất cả / Gần đây / Quan trọng ★)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -303,17 +332,30 @@ fun LessonListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(
-                    selected = state.selectedStatus == null,
-                    onClick = { onSelectStatus(null) },
-                    label = { Text("Mọi trạng thái") },
+                    selected = state.listFilter == LessonListFilter.ALL,
+                    onClick = { onSelectListFilter(LessonListFilter.ALL) },
+                    label = { Text("Tất cả ($total)") },
                 )
-                LessonStatus.entries.forEach { st ->
-                    FilterChip(
-                        selected = state.selectedStatus == st,
-                        onClick = { onSelectStatus(if (state.selectedStatus == st) null else st) },
-                        label = { Text(st.labelVi) },
-                    )
-                }
+                FilterChip(
+                    selected = state.listFilter == LessonListFilter.RECENT,
+                    onClick = {
+                        onSelectListFilter(
+                            if (state.listFilter == LessonListFilter.RECENT) LessonListFilter.ALL
+                            else LessonListFilter.RECENT,
+                        )
+                    },
+                    label = { Text(if (recentCount > 0) "🕒 Gần đây ($recentCount)" else "🕒 Gần đây") },
+                )
+                FilterChip(
+                    selected = state.listFilter == LessonListFilter.STARRED,
+                    onClick = {
+                        onSelectListFilter(
+                            if (state.listFilter == LessonListFilter.STARRED) LessonListFilter.ALL
+                            else LessonListFilter.STARRED,
+                        )
+                    },
+                    label = { Text(if (starredCount > 0) "★ Quan trọng ($starredCount)" else "★ Quan trọng") },
+                )
             }
 
             Spacer(Modifier.height(8.dp))
@@ -323,13 +365,21 @@ fun LessonListScreen(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            "Chưa có bài học phù hợp",
+                            when (state.listFilter) {
+                                LessonListFilter.RECENT -> "Chưa có bài học xem gần đây"
+                                LessonListFilter.STARRED -> "Chưa có câu quan trọng / khó (★)"
+                                LessonListFilter.ALL -> "Chưa có bài học phù hợp"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Bấm '+ Import JSON' để nhập bài học từ file .json hoặc dán từ AI.",
+                            when (state.listFilter) {
+                                LessonListFilter.RECENT -> "Mở một bài học bất kỳ để ghi nhận lịch sử xem gần đây."
+                                LessonListFilter.STARRED -> "Bấm biểu tượng ngôi sao ☆ ở bài học hoặc trong Mindmap để tạo danh mục ôn trọng tâm."
+                                LessonListFilter.ALL -> "Bấm '+ Import JSON' để nhập bài học từ file .json hoặc dán từ AI."
+                            },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -411,8 +461,8 @@ fun LessonListScreen(
         EditLessonDialog(
             lesson = lesson,
             onDismiss = { editingLesson = null },
-            onSave = { t, s, o, st ->
-                onUpdateLessonMeta(lesson.id, t, s, o, st)
+            onSave = { t, s, o ->
+                onUpdateLessonMeta(lesson.id, t, s, o)
                 editingLesson = null
             },
         )
@@ -475,12 +525,6 @@ private fun LessonCard(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val statusColor = when (lesson.status) {
-        LessonStatus.MASTERED -> Color(0xFF15803D)
-        LessonStatus.NEEDS_REVIEW -> Color(0xFFD97706)
-        LessonStatus.STUDYING -> Color(0xFF0B6E8C)
-        LessonStatus.NOT_STARTED -> Color(0xFF64748B)
-    }
 
     Card(
         onClick = onOpen,
@@ -502,19 +546,6 @@ private fun LessonCard(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = statusColor.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        lesson.status.labelVi,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                    )
-                }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = onToggleFav, modifier = Modifier.size(32.dp)) {
                     Icon(
@@ -529,7 +560,7 @@ private fun LessonCard(
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(
-                            text = { Text("Sửa tên / Môn / Trạng thái") },
+                            text = { Text("Sửa tên / Môn / Đề cương") },
                             leadingIcon = { Icon(Icons.Default.Edit, null) },
                             onClick = {
                                 menuExpanded = false
@@ -778,7 +809,7 @@ fun ImportConflictDialog(
                 ConflictModeOptionRow(
                     selected = selectedMode == ImportConflictMode.SMART_UPDATE,
                     title = "Cập nhật thông minh (Khuyên dùng)",
-                    subtitle = "Chỉ thêm câu mới và cập nhật câu có nội dung thay đổi; giữ lại ghi chú & trạng thái học cũ.",
+                    subtitle = "Chỉ thêm câu mới và cập nhật câu có nội dung thay đổi; giữ lại ghi chú & đánh dấu sao cũ.",
                     onClick = { selectedMode = ImportConflictMode.SMART_UPDATE },
                 )
                 ConflictModeOptionRow(
@@ -986,12 +1017,11 @@ private fun ImportJsonSheet(
 private fun EditLessonDialog(
     lesson: LessonRecord,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, LessonStatus) -> Unit,
+    onSave: (String, String, String) -> Unit,
 ) {
     var title by remember { mutableStateOf(lesson.title) }
     var subject by remember { mutableStateOf(lesson.subject) }
     var outlineTitle by remember { mutableStateOf(lesson.outlineTitle) }
-    var status by remember { mutableStateOf(lesson.status) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1016,27 +1046,10 @@ private fun EditLessonDialog(
                     label = { Text("Bộ đề cương (tùy chọn)") },
                     singleLine = true,
                 )
-                Text("Trạng thái học:", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    LessonStatus.entries.forEach { st ->
-                        AssistChip(
-                            onClick = { status = st },
-                            label = {
-                                Text(
-                                    st.labelVi,
-                                    fontWeight = if (status == st) FontWeight.Bold else FontWeight.Normal,
-                                )
-                            },
-                        )
-                    }
-                }
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(title, subject, outlineTitle, status) }) { Text("Lưu") }
+            Button(onClick = { onSave(title, subject, outlineTitle) }) { Text("Lưu") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Hủy") }

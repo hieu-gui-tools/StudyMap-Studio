@@ -11,10 +11,17 @@ import com.studymap.android.data.SubjectImportAnalysis
 import com.studymap.android.mindmap.HorizontalTreeLayoutEngine
 import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
+import com.studymap.android.ui.theme.MindmapThemes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+enum class LessonListFilter {
+    ALL,
+    RECENT,
+    STARRED,
+}
 
 data class SubjectSummary(
     val name: String,
@@ -44,9 +51,11 @@ data class StudyMapUiState(
     val searchQuery: String = "",
     val selectedSubject: String? = null,
     val selectedOutline: String? = null,
-    val selectedStatus: LessonStatus? = null,
+    val listFilter: LessonListFilter = LessonListFilter.ALL,
     val isDarkMode: Boolean = false,
+    val globalThemeId: String = "ocean_blue",
     val activeLessonId: String? = null,
+    val activePlaylistIds: List<String> = emptyList(),
     val expandedNodeIds: Set<String> = emptySet(),
     val selectedNodeId: String? = null,
     val hideRevealMode: Boolean = false,
@@ -106,20 +115,41 @@ data class StudyMapUiState(
                 .sortedBy { it.title.lowercase() }
         }
 
+    val activePlaylistIndex: Int
+        get() = activeLessonId?.let { activePlaylistIds.indexOf(it) } ?: -1
+
+    val activePlaylistSize: Int
+        get() = activePlaylistIds.size
+
+    val hasPreviousLesson: Boolean
+        get() = activePlaylistIndex > 0
+
+    val hasNextLesson: Boolean
+        get() = activePlaylistIndex >= 0 && activePlaylistIndex < activePlaylistIds.lastIndex
+
     val filteredLessons: List<LessonRecord>
         get() {
             val normQ = JsonMindmapParser.normalizeVietnamese(searchQuery)
             val normOutline = selectedOutline?.let { JsonMindmapParser.normalizeVietnamese(it) }
-            return visibleLessons.filter { lesson ->
+            val matched = visibleLessons.filter { lesson ->
                 val matchSubj = selectedSubject == null || lesson.subject == selectedSubject
                 val matchOutline = normOutline == null ||
                     JsonMindmapParser.normalizeVietnamese(lesson.outlineTitle) == normOutline
-                val matchStatus = selectedStatus == null || lesson.status == selectedStatus
                 val matchText = normQ.isEmpty() ||
                     normQ in JsonMindmapParser.normalizeVietnamese(
                         "${lesson.title} ${lesson.subject} ${lesson.outlineTitle} ${lesson.description}",
                     )
-                matchSubj && matchOutline && matchStatus && matchText
+                val matchFilter = when (listFilter) {
+                    LessonListFilter.ALL -> true
+                    LessonListFilter.RECENT -> lesson.lastViewedAtMillis > 0L
+                    LessonListFilter.STARRED -> lesson.isFavorite
+                }
+                matchSubj && matchOutline && matchText && matchFilter
+            }
+            return when (listFilter) {
+                LessonListFilter.RECENT -> matched.sortedByDescending { it.lastViewedAtMillis }
+                LessonListFilter.ALL, LessonListFilter.STARRED ->
+                    matched.sortedWith(LessonMergeEngine.naturalOrderComparator)
             }
         }
 }
@@ -132,7 +162,14 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val loaded = repo.seedDemoLessonIfEmpty()
         val hidden = repo.loadHiddenSubjects()
-        _state.update { it.copy(lessons = loaded, hiddenSubjects = hidden) }
+        val globalTheme = repo.loadGlobalThemeId()
+        _state.update {
+            it.copy(
+                lessons = loaded,
+                hiddenSubjects = hidden,
+                globalThemeId = globalTheme,
+            )
+        }
     }
 
     fun toggleDarkMode() {
@@ -151,8 +188,19 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(selectedOutline = outline) }
     }
 
-    fun selectStatusFilter(status: LessonStatus?) {
-        _state.update { it.copy(selectedStatus = status) }
+    fun selectListFilter(filter: LessonListFilter) {
+        _state.update { it.copy(listFilter = filter) }
+    }
+
+    fun setGlobalMindmapTheme(themeId: String) {
+        repo.saveGlobalThemeId(themeId)
+        val themeName = MindmapThemes.byId(themeId).name
+        _state.update {
+            it.copy(
+                globalThemeId = themeId,
+                statusMessage = "Đã áp dụng theme '$themeName' cho tất cả Mindmap",
+            )
+        }
     }
 
     fun clearStatusMessage() {
@@ -343,12 +391,22 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         openFirstAfterImport = openFirstAfterImport,
     )
 
-    fun openLesson(lessonId: String) {
-        val lesson = _state.value.lessons.firstOrNull { it.id == lessonId } ?: return
+    fun openLesson(lessonId: String, preservePlaylist: Boolean = false) {
+        val currentState = _state.value
+        val existing = currentState.lessons.firstOrNull { it.id == lessonId } ?: return
+        val playlist = if (preservePlaylist && lessonId in currentState.activePlaylistIds) {
+            currentState.activePlaylistIds
+        } else {
+            val filteredIds = currentState.filteredLessons.map { it.id }
+            if (lessonId in filteredIds) filteredIds else listOf(lessonId)
+        }
+        val lesson = repo.markLessonViewed(lessonId) ?: existing
         val exp = lesson.expandedNodeIds.ifEmpty { setOf(lesson.document.root.id) }
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            st.copy(
+                lessons = st.lessons.map { if (it.id == lesson.id) lesson else it },
                 activeLessonId = lessonId,
+                activePlaylistIds = playlist,
                 expandedNodeIds = exp,
                 selectedNodeId = lesson.document.root.id,
                 hideRevealMode = false,
@@ -360,11 +418,32 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openAdjacentLesson(delta: Int) {
+        val st = _state.value
+        val curIdx = st.activePlaylistIndex
+        if (curIdx < 0) return
+        val targetId = st.activePlaylistIds.getOrNull(curIdx + delta) ?: return
+        persistActiveExpansion()
+        openLesson(targetId, preservePlaylist = true)
+    }
+
+    fun toggleActiveLessonFavorite() {
+        val lesson = _state.value.activeLesson ?: return
+        val nextFav = !lesson.isFavorite
+        updateLessonMeta(lesson.id, isFavorite = nextFav)
+        _state.update {
+            it.copy(
+                statusMessage = if (nextFav) "Đã đánh dấu ★ Quan trọng" else "Đã bỏ đánh dấu ★",
+            )
+        }
+    }
+
     fun closeMindmap() {
         persistActiveExpansion()
         _state.update {
             it.copy(
                 activeLessonId = null,
+                activePlaylistIds = emptyList(),
                 hideRevealMode = false,
                 maskedNodeIds = emptySet(),
                 inMapSearchQuery = "",
@@ -536,7 +615,12 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportLessonJson(lessonId: String): String? {
         val lesson = _state.value.lessons.firstOrNull { it.id == lessonId } ?: return null
-        return JsonMindmapParser.serializeToSchemaJson(lesson.document)
+        return JsonMindmapParser.serializeToSchemaJson(
+            lesson.document.copy(
+                isFavorite = lesson.isFavorite,
+                orderIndex = lesson.orderIndex,
+            ),
+        )
     }
 
     private fun persistActiveExpansion(

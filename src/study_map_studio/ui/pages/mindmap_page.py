@@ -337,6 +337,13 @@ class MindmapWorkspacePage(QWidget):
             last_id = self._ctx.config.get("last_opened_mindmap_id")
             target = next((m.id for m in items if m.id == last_id), items[0].id)
             self.load_mindmap(target)
+        elif self.controller.mindmap_id and not self.controller.is_dirty:
+            cur_item = next((m for m in items if m.id == self.controller.mindmap_id), None)
+            if cur_item is not None and (
+                cur_item.title != self.controller.title
+                or cur_item.theme_id != self.controller.view_state.theme_id
+            ):
+                self.load_mindmap(self.controller.mindmap_id)
 
     def load_mindmap(self, mindmap_id: str) -> None:
         if not mindmap_id:
@@ -513,6 +520,9 @@ class MindmapWorkspacePage(QWidget):
             return
         tid = str(self.theme_combo.itemData(idx))
         self.controller.set_theme(tid)
+        self._ctx.config.set("default_mindmap_theme", tid, persist=True)
+        self._ctx.mindmap_service.apply_theme_to_all(self._ctx.workspace_id, tid)
+        self._ctx.event_bus.mindmap_changed.emit(self.controller.mindmap_id or "")
 
     def _on_connector_combo(self, idx: int) -> None:
         if self._syncing_controls or idx < 0:
@@ -636,9 +646,13 @@ class MindmapWorkspacePage(QWidget):
             return
         dlg = ThemeStudioDialog(self.controller, self)
         if dlg.exec() == ThemeStudioDialog.DialogCode.Accepted:
+            tid = self.controller.view_state.theme_id
+            self._ctx.config.set("default_mindmap_theme", tid, persist=True)
+            self._ctx.mindmap_service.apply_theme_to_all(self._ctx.workspace_id, tid)
+            self._ctx.event_bus.mindmap_changed.emit(self.controller.mindmap_id or "")
             self._syncing_controls = True
             try:
-                t_idx = self.theme_combo.findData(self.controller.view_state.theme_id)
+                t_idx = self.theme_combo.findData(tid)
                 if t_idx >= 0:
                     self.theme_combo.setCurrentIndex(t_idx)
             finally:

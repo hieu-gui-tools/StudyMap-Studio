@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -163,6 +164,11 @@ class OutlinesPage(QWidget):
             self.status_filter_combo.addItem(st.label_vi, st.value)
         self.status_filter_combo.currentIndexChanged.connect(lambda _i: self._reload_questions())
         filter_row.addWidget(self.status_filter_combo, 1)
+
+        self.fav_only_chk = QCheckBox("★ Quan trọng")
+        self.fav_only_chk.setToolTip("Chỉ hiển thị các câu hỏi đã đánh dấu sao ★")
+        self.fav_only_chk.toggled.connect(lambda _c: self._reload_questions())
+        filter_row.addWidget(self.fav_only_chk)
         center_lay.addLayout(filter_row)
 
         q_toolbar = QHBoxLayout()
@@ -176,6 +182,7 @@ class OutlinesPage(QWidget):
         file_q_btn.setToolTip("Nhập danh sách câu hỏi từ DOCX, PDF, TXT, Markdown hoặc Excel")
         file_q_btn.clicked.connect(self._import_questions_from_file)
         renum_btn = AdaptivePushButton("🔢 Đánh số")
+        renum_btn.setToolTip("Đánh số lại Câu 01..N và đồng bộ tiêu đề + node gốc Mindmap")
         renum_btn.clicked.connect(self._renumber_questions)
         del_q_btn = AdaptivePushButton("🗑 Xóa câu")
         del_q_btn.setObjectName("dangerBtn")
@@ -184,9 +191,28 @@ class OutlinesPage(QWidget):
             q_toolbar.addWidget(b)
         center_lay.addLayout(q_toolbar)
 
-        drag_hint = QLabel("Mẹo: Kéo thả các câu hỏi bên dưới để thay đổi thứ tự trong bộ đề cương.")
+        order_bar = QHBoxLayout()
+        order_bar.setSpacing(6)
+        drag_hint = QLabel("Kéo thả hoặc dùng nút để sắp xếp (tự đánh số & đồng bộ Mindmap):")
         drag_hint.setObjectName("mutedLabel")
-        center_lay.addWidget(drag_hint)
+        drag_hint.setWordWrap(True)
+        order_bar.addWidget(drag_hint, 1)
+
+        self.move_up_btn = QPushButton("⬆ Lên")
+        self.move_up_btn.setToolTip("Chuyển câu hỏi đang chọn lên 1 vị trí, tự đổi số và đồng bộ Mindmap")
+        self.move_up_btn.clicked.connect(lambda: self._move_selected_question(-1))
+        order_bar.addWidget(self.move_up_btn)
+
+        self.move_down_btn = QPushButton("⬇ Xuống")
+        self.move_down_btn.setToolTip("Chuyển câu hỏi đang chọn xuống 1 vị trí, tự đổi số và đồng bộ Mindmap")
+        self.move_down_btn.clicked.connect(lambda: self._move_selected_question(1))
+        order_bar.addWidget(self.move_down_btn)
+
+        self.move_pos_btn = QPushButton("↕ Vị trí")
+        self.move_pos_btn.setToolTip("Nhập số thứ tự mới để chuyển nhanh câu hỏi đến vị trí mong muốn")
+        self.move_pos_btn.clicked.connect(self._move_selected_question_to_dialog)
+        order_bar.addWidget(self.move_pos_btn)
+        center_lay.addLayout(order_bar)
 
         self.question_list = ReorderableQuestionList()
         self.question_list.currentRowChanged.connect(self._on_question_changed)
@@ -362,6 +388,7 @@ class OutlinesPage(QWidget):
             self._selected_outline_id,
             search_query=self.search_edit.text(),
             status_filter=str(self.status_filter_combo.currentData() or "all"),
+            favorite_only=self.fav_only_chk.isChecked(),
         )
         self._questions = rows
         self.kpi_lbl.setText(
@@ -396,6 +423,7 @@ class OutlinesPage(QWidget):
             self.question_list.blockSignals(False)
 
         self._refresh_question_workspace()
+        self._update_reorder_buttons()
 
     def _on_question_changed(self, row: int) -> None:
         if 0 <= row < len(self._questions):
@@ -403,6 +431,25 @@ class OutlinesPage(QWidget):
         else:
             self._selected_question_id = None
         self._refresh_question_workspace()
+        self._update_reorder_buttons()
+
+    def _can_reorder_questions(self) -> bool:
+        return (
+            bool(self._selected_outline_id)
+            and not self.search_edit.text().strip()
+            and self.status_filter_combo.currentData() == "all"
+            and not self.fav_only_chk.isChecked()
+            and len(self._questions) > 1
+        )
+
+    def _update_reorder_buttons(self) -> None:
+        can_reorder = self._can_reorder_questions()
+        self.question_list.setDragEnabled(can_reorder)
+        row = self.question_list.currentRow()
+        has_sel = can_reorder and 0 <= row < len(self._questions)
+        self.move_up_btn.setEnabled(has_sel and row > 0)
+        self.move_down_btn.setEnabled(has_sel and row < len(self._questions) - 1)
+        self.move_pos_btn.setEnabled(has_sel)
 
     def _current_question(self) -> QuestionRowItem | None:
         for q in self._questions:
@@ -537,8 +584,67 @@ class OutlinesPage(QWidget):
     def _renumber_questions(self) -> None:
         if not self._selected_outline_id:
             return
-        self._ctx.outline_service.renumber_questions(self._selected_outline_id)
+        self._ctx.outline_service.renumber_questions(
+            self._selected_outline_id, sync_mindmaps=True
+        )
         self._ctx.event_bus.questions_changed.emit(self._selected_outline_id)
+
+    def _move_selected_question(self, delta: int) -> None:
+        if not self._selected_outline_id or not self._selected_question_id:
+            return
+        if not self._can_reorder_questions():
+            QMessageBox.information(
+                self,
+                "Đang bật bộ lọc",
+                "Hãy xóa ô tìm kiếm và chọn 'Tất cả trạng thái' trước khi sắp xếp thứ tự câu.",
+            )
+            return
+        cur_idx = next(
+            (i for i, q in enumerate(self._questions) if q.id == self._selected_question_id),
+            -1,
+        )
+        if cur_idx < 0:
+            return
+        target_pos = max(1, min(len(self._questions), cur_idx + 1 + delta))
+        if target_pos == cur_idx + 1:
+            return
+        self._ctx.outline_service.move_question_to_position(
+            self._selected_outline_id,
+            self._selected_question_id,
+            target_pos,
+            auto_renumber=True,
+            sync_mindmaps=True,
+        )
+        self._ctx.event_bus.questions_changed.emit(self._selected_outline_id)
+
+    def _move_selected_question_to_dialog(self) -> None:
+        if not self._selected_outline_id or not self._selected_question_id:
+            return
+        if not self._can_reorder_questions():
+            return
+        cur_idx = next(
+            (i for i, q in enumerate(self._questions) if q.id == self._selected_question_id),
+            -1,
+        )
+        if cur_idx < 0:
+            return
+        new_pos, ok = QInputDialog.getInt(
+            self,
+            "Chuyển vị trí câu hỏi",
+            f"Nhập vị trí mới (1 – {len(self._questions)}):",
+            value=cur_idx + 1,
+            minValue=1,
+            maxValue=len(self._questions),
+        )
+        if ok and new_pos != cur_idx + 1:
+            self._ctx.outline_service.move_question_to_position(
+                self._selected_outline_id,
+                self._selected_question_id,
+                new_pos,
+                auto_renumber=True,
+                sync_mindmaps=True,
+            )
+            self._ctx.event_bus.questions_changed.emit(self._selected_outline_id)
 
     def _delete_question(self) -> None:
         if not self._selected_question_id:
@@ -551,7 +657,15 @@ class OutlinesPage(QWidget):
     def _on_questions_reordered(self, ordered_ids: list[str]) -> None:
         if not self._selected_outline_id or not ordered_ids:
             return
-        self._ctx.outline_service.reorder_questions(self._selected_outline_id, ordered_ids)
+        if not self._can_reorder_questions():
+            self._reload_questions()
+            return
+        self._ctx.outline_service.reorder_questions(
+            self._selected_outline_id,
+            ordered_ids,
+            auto_renumber=True,
+            sync_mindmaps=True,
+        )
         self._ctx.event_bus.questions_changed.emit(self._selected_outline_id)
 
     def _save_question_quick(self) -> None:
@@ -576,8 +690,9 @@ class OutlinesPage(QWidget):
             title=title,
             content=self.q_content_edit.toPlainText(),
             notes=self.q_notes_edit.toPlainText(),
+            sync_mindmap=True,
         )
-        self._reload_questions()
+        self._ctx.event_bus.questions_changed.emit(self._selected_outline_id or "")
 
     def _create_mindmap_for_question(self) -> None:
         q = self._current_question()

@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -102,12 +104,14 @@ fun MindmapViewerScreen(
     onToggleHideReveal: () -> Unit,
     onRevealAll: () -> Unit,
     onSelectTheme: (String) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onNavigateLesson: (Int) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onStepSearch: (Int) -> Unit,
     onSaveNodeNote: (nodeId: String, note: String) -> Unit,
     onShareJson: () -> Unit,
 ) {
-    val theme = MindmapThemes.byId(lesson.themeId)
+    val theme = MindmapThemes.byId(state.globalThemeId)
     val layout = remember(lesson.id, lesson.document.root, state.expandedNodeIds) {
         HorizontalTreeLayoutEngine.compute(lesson.document.root, state.expandedNodeIds)
     }
@@ -146,6 +150,7 @@ fun MindmapViewerScreen(
     }
 
     LaunchedEffect(lesson.id) {
+        inspectorNode = null
         fitToScreen()
     }
 
@@ -167,6 +172,13 @@ fun MindmapViewerScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            if (lesson.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = "Đánh dấu câu quan trọng",
+                            tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     IconButton(onClick = { showSearchBar = !showSearchBar }) {
                         Icon(Icons.Default.Search, contentDescription = "Tìm node")
                     }
@@ -179,12 +191,18 @@ fun MindmapViewerScreen(
                     }
                     Box {
                         IconButton(onClick = { showThemeMenu = true }) {
-                            Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap")
+                            Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap toàn cục")
                         }
                         DropdownMenu(expanded = showThemeMenu, onDismissRequest = { showThemeMenu = false }) {
                             MindmapThemes.all.forEach { th ->
+                                val active = th.id == state.globalThemeId
                                 DropdownMenuItem(
-                                    text = { Text(th.name) },
+                                    text = {
+                                        Text(
+                                            if (active) "✓ ${th.name}" else th.name,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
                                     onClick = {
                                         showThemeMenu = false
                                         onSelectTheme(th.id)
@@ -198,6 +216,58 @@ fun MindmapViewerScreen(
                     }
                 },
             )
+        },
+        bottomBar = {
+            if (state.activePlaylistSize > 1) {
+                Surface(
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            enabled = state.hasPreviousLesson,
+                            onClick = { onNavigateLesson(-1) },
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text("Câu trước")
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        ) {
+                            Text(
+                                "Câu ${state.activePlaylistIndex + 1} / ${state.activePlaylistSize}",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        TextButton(
+                            enabled = state.hasNextLesson,
+                            onClick = { onNavigateLesson(1) },
+                        ) {
+                            Text("Câu tiếp")
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
         },
     ) { padding ->
         Column(

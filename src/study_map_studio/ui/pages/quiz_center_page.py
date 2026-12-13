@@ -225,6 +225,7 @@ class QuizCenterPage(QWidget):
             subject_id=self.filter_bar.subject_id,
             topic_id=self.filter_bar.topic_id,
             outline_set_id=self.filter_bar.outline_set_id,
+            starred_only=self.filter_bar.starred_only,
         )
         self._filtered_mindmaps = mms
 

@@ -13,9 +13,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -162,6 +164,8 @@ object JsonMindmapParser {
         val docOutline = obj["outline_title"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: fallbackOutlineTitle.ifBlank { extractOutlineFromDescription(desc) }
+        val orderIndex = (obj["order_index"] as? JsonPrimitive)?.intOrNull ?: 0
+        val isFavorite = (obj["is_favorite"] as? JsonPrimitive)?.booleanOrNull ?: false
 
         return MindmapDocument(
             schemaVersion = schemaVer,
@@ -170,6 +174,8 @@ object JsonMindmapParser {
             root = rootNode,
             subject = docSubject,
             outlineTitle = docOutline,
+            orderIndex = orderIndex,
+            isFavorite = isFavorite,
         )
     }
 
@@ -244,6 +250,8 @@ object JsonMindmapParser {
             put("description", doc.description)
             if (doc.subject.isNotBlank()) put("subject", doc.subject)
             if (doc.outlineTitle.isNotBlank()) put("outline_title", doc.outlineTitle)
+            if (doc.orderIndex > 0) put("order_index", doc.orderIndex)
+            if (doc.isFavorite) put("is_favorite", true)
             put("root", nodeToJson(doc.root))
         }
         return json.encodeToString(JsonElement.serializer(), rootJson)
@@ -292,6 +300,8 @@ object JsonMindmapParser {
             themeId = record.themeId,
             expandedNodeIds = record.expandedNodeIds.toList(),
             sourceFileName = record.sourceFileName,
+            orderIndex = record.orderIndex,
+            lastViewedAtMillis = record.lastViewedAtMillis,
             importedAtMillis = record.importedAtMillis,
             updatedAtMillis = record.updatedAtMillis,
             root = toStoredNode(record.document.root),
@@ -316,6 +326,8 @@ object JsonMindmapParser {
             themeId = stored.themeId,
             expandedNodeIds = stored.expandedNodeIds.toSet(),
             sourceFileName = stored.sourceFileName,
+            orderIndex = stored.orderIndex,
+            lastViewedAtMillis = stored.lastViewedAtMillis,
             importedAtMillis = stored.importedAtMillis,
             updatedAtMillis = stored.updatedAtMillis,
             document = MindmapDocument(
@@ -325,6 +337,8 @@ object JsonMindmapParser {
                 root = root,
                 subject = stored.subject,
                 outlineTitle = resolvedOutline,
+                orderIndex = stored.orderIndex,
+                isFavorite = stored.isFavorite,
             ),
         )
     }

@@ -15,6 +15,14 @@ class LessonRepository(context: Context) {
 
     companion object {
         private const val KEY_HIDDEN_SUBJECTS = "hidden_subjects"
+        private const val KEY_GLOBAL_THEME_ID = "global_theme_id"
+    }
+
+    fun loadGlobalThemeId(): String =
+        prefs.getString(KEY_GLOBAL_THEME_ID, "ocean_blue")?.takeIf { it.isNotBlank() } ?: "ocean_blue"
+
+    fun saveGlobalThemeId(themeId: String) {
+        prefs.edit().putString(KEY_GLOBAL_THEME_ID, themeId).apply()
     }
 
     fun loadHiddenSubjects(): Set<String> {
@@ -46,10 +54,14 @@ class LessonRepository(context: Context) {
         val files = lessonsDir.listFiles { f -> f.isFile && f.extension == "json" } ?: return emptyList()
         return files.mapNotNull { file ->
             runCatching { JsonMindmapParser.decodeStoredLesson(file.readText(Charsets.UTF_8)) }.getOrNull()
-        }.sortedWith(
-            compareByDescending<LessonRecord> { it.isFavorite }
-                .thenByDescending { it.updatedAtMillis },
-        )
+        }.sortedWith(LessonMergeEngine.naturalOrderComparator)
+    }
+
+    fun markLessonViewed(lessonId: String, viewedAtMillis: Long = System.currentTimeMillis()): LessonRecord? {
+        val cur = loadAllLessons().firstOrNull { it.id == lessonId } ?: return null
+        val updated = cur.copy(lastViewedAtMillis = viewedAtMillis)
+        saveLesson(updated)
+        return updated
     }
 
     fun saveLesson(record: LessonRecord) {
@@ -154,6 +166,7 @@ class LessonRepository(context: Context) {
                 title = newTitle,
                 subject = newSubj,
                 outlineTitle = newOutline,
+                isFavorite = isFavorite ?: cur.isFavorite,
             ),
         )
         saveLesson(updated)
@@ -294,6 +307,8 @@ class LessonRepository(context: Context) {
             themeId = "ocean_blue",
             expandedNodeIds = setOf("root", "b1"),
             sourceFileName = "demo_respiration.json",
+            orderIndex = 1,
+            lastViewedAtMillis = 0L,
             importedAtMillis = now,
             updatedAtMillis = now,
             document = demoDoc,

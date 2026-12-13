@@ -108,12 +108,19 @@ class SettingsPage(QWidget):
         app_lay.addWidget(theme_grp)
 
         mm_row = QHBoxLayout()
-        mm_row.addWidget(QLabel("Theme Mindmap mặc định khi tạo mới:"))
+        mm_row.addWidget(QLabel("Theme Mindmap toàn cục:"))
         self.default_mm_theme_combo = QComboBox()
         for tid, th in MINDMAP_THEMES.items():
             self.default_mm_theme_combo.addItem(th.name, tid)
         self.default_mm_theme_combo.currentIndexChanged.connect(self._save_mindmap_defaults)
         mm_row.addWidget(self.default_mm_theme_combo)
+
+        self.apply_all_mm_theme_btn = QPushButton("Áp dụng tất cả")
+        self.apply_all_mm_theme_btn.setToolTip(
+            "Áp dụng theme Mindmap đang chọn làm theme toàn cục cho mọi thẻ Mindmap"
+        )
+        self.apply_all_mm_theme_btn.clicked.connect(lambda: self._apply_global_mindmap_theme(notify=True))
+        mm_row.addWidget(self.apply_all_mm_theme_btn)
 
         mm_row.addSpacing(16)
         mm_row.addWidget(QLabel("Chu kỳ tự động lưu (ms):"))
@@ -326,13 +333,27 @@ class SettingsPage(QWidget):
     def _save_mindmap_defaults(self) -> None:
         if self._syncing:
             return
+        theme_id = str(self.default_mm_theme_combo.currentData() or "ocean_blue")
         self._ctx.config.update(
             {
-                "default_mindmap_theme": self.default_mm_theme_combo.currentData() or "ocean_blue",
+                "default_mindmap_theme": theme_id,
                 "autosave_interval_ms": int(self.autosave_spin.value()),
             },
             persist=True,
         )
+        self._apply_global_mindmap_theme(notify=False)
+
+    def _apply_global_mindmap_theme(self, *, notify: bool = False) -> None:
+        theme_id = str(self.default_mm_theme_combo.currentData() or "ocean_blue")
+        self._ctx.config.set("default_mindmap_theme", theme_id, persist=True)
+        count = self._ctx.mindmap_service.apply_theme_to_all(self._ctx.workspace_id, theme_id)
+        self._ctx.event_bus.mindmap_changed.emit("")
+        if notify:
+            QMessageBox.information(
+                self,
+                "Đã áp dụng theme toàn cục",
+                f"Đã cập nhật theme cho {count} Mindmap và làm mặc định toàn ứng dụng.",
+            )
 
     def _save_tray_setting(self, checked: bool) -> None:
         if self._syncing:

@@ -36,11 +36,40 @@ data class MergeExecutionResult(
 
 object LessonMergeEngine {
 
+    private val leadingOrderRegex = Regex("""^(?:cau|bai|phan|chuong)?\s*0*(\d+)(?:\s*[:.\-\)]|\s+|$)""")
+
     fun normalizeSubjectKey(subject: String): String =
         JsonMindmapParser.normalizeVietnamese(subject)
 
     private fun normalizeTitleKey(title: String): String =
         JsonMindmapParser.normalizeVietnamese(title)
+
+    fun extractNaturalOrderNumber(title: String): Int? {
+        val norm = normalizeTitleKey(title)
+        val match = leadingOrderRegex.find(norm) ?: return null
+        return match.groupValues.getOrNull(1)?.toIntOrNull()
+    }
+
+    val naturalOrderComparator: Comparator<LessonRecord> = Comparator { a, b ->
+        val numA = extractNaturalOrderNumber(a.title)
+            ?: a.orderIndex.takeIf { it > 0 }
+            ?: Int.MAX_VALUE
+        val numB = extractNaturalOrderNumber(b.title)
+            ?: b.orderIndex.takeIf { it > 0 }
+            ?: Int.MAX_VALUE
+        val cmpNum = numA.compareTo(numB)
+        if (cmpNum != 0) return@Comparator cmpNum
+
+        val ordA = a.orderIndex.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val ordB = b.orderIndex.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val cmpOrd = ordA.compareTo(ordB)
+        if (cmpOrd != 0) return@Comparator cmpOrd
+
+        val cmpImported = a.importedAtMillis.compareTo(b.importedAtMillis)
+        if (cmpImported != 0) return@Comparator cmpImported
+
+        normalizeTitleKey(a.title).compareTo(normalizeTitleKey(b.title))
+    }
 
     fun resolveSubjectName(
         parsed: ParseImportResult,
@@ -130,11 +159,13 @@ object LessonMergeEngine {
 
         if (mode == ImportConflictMode.REPLACE_SUBJECT) {
             val toSave = parsed.documents.mapIndexed { idx, rawDoc ->
-                val doc = rawDoc.copy(subject = resolvedSubject)
+                val resolvedOrder = rawDoc.orderIndex.takeIf { it > 0 } ?: (idx + 1)
+                val doc = rawDoc.copy(subject = resolvedSubject, orderIndex = resolvedOrder)
                 buildFreshRecord(
                     doc = doc,
                     subject = resolvedSubject,
                     sourceFileName = sourceFileName,
+                    orderIndex = resolvedOrder,
                     importedAtMillis = nowMillis + idx,
                     updatedAtMillis = nowMillis + (total - idx),
                 )
@@ -151,7 +182,7 @@ object LessonMergeEngine {
             )
         }
 
-        // SMART_UPDATE: preserve existing progress/notes & skip unchanged lessons
+        // SMART_UPDATE: preserve existing notes/favorites/order & skip unchanged lessons
         val byTitle = subjectLessons.associateBy { normalizeTitleKey(it.title) }.toMutableMap()
         val byRoot = subjectLessons.associateBy { normalizeTitleKey(it.document.root.title) }.toMutableMap()
 
@@ -162,7 +193,8 @@ object LessonMergeEngine {
         var firstAffectedId: String? = null
 
         parsed.documents.forEachIndexed { idx, rawDoc ->
-            val incomingDoc = rawDoc.copy(subject = resolvedSubject)
+            val resolvedOrder = rawDoc.orderIndex.takeIf { it > 0 } ?: (idx + 1)
+            val incomingDoc = rawDoc.copy(subject = resolvedSubject, orderIndex = resolvedOrder)
             val existing = findMatch(incomingDoc, byTitle, byRoot)
             val stamp = nowMillis + (total - idx)
 
@@ -171,6 +203,7 @@ object LessonMergeEngine {
                     doc = incomingDoc,
                     subject = resolvedSubject,
                     sourceFileName = sourceFileName,
+                    orderIndex = resolvedOrder,
                     importedAtMillis = nowMillis + idx,
                     updatedAtMillis = stamp,
                 )
@@ -180,16 +213,39 @@ object LessonMergeEngine {
                 if (firstAffectedId == null) firstAffectedId = created.id
                 addedCount++
             } else if (isDocumentContentSame(existing.document, incomingDoc)) {
+                val needsMetaSync = (incomingDoc.isFavorite && !existing.isFavorite) ||
+                    (existing.orderIndex == 0 && resolvedOrder > 0)
+                if (needsMetaSync) {
+                    val synced = existing.copy(
+                        isFavorite = existing.isFavorite || incomingDoc.isFavorite,
+                        orderIndex = existing.orderIndex.takeIf { it > 0 } ?: resolvedOrder,
+                    )
+                    toSave.add(synced)
+                    byTitle[normalizeTitleKey(synced.title)] = synced
+                    byRoot[normalizeTitleKey(synced.document.root.title)] = synced
+                }
                 unchangedCount++
             } else {
                 val preservedRoot = mergePreservingUserNotes(existing.document.root, incomingDoc.root)
                 val resolvedOutline = incomingDoc.outlineTitle.ifBlank { existing.outlineTitle }
-                val updatedDoc = incomingDoc.copy(root = preservedRoot, outlineTitle = resolvedOutline)
+                val mergedFav = existing.isFavorite || incomingDoc.isFavorite
+                val updatedOrder = rawDoc.orderIndex.takeIf { it > 0 }
+                    ?: existing.orderIndex.takeIf { it > 0 }
+                    ?: resolvedOrder
+                val updatedDoc = incomingDoc.copy(
+                    root = preservedRoot,
+                    outlineTitle = resolvedOutline,
+                    orderIndex = updatedOrder,
+                    isFavorite = mergedFav,
+                )
                 val updatedRec = existing.copy(
                     title = updatedDoc.title,
                     subject = resolvedSubject,
                     outlineTitle = resolvedOutline,
                     description = updatedDoc.description,
+                    isFavorite = mergedFav,
+                    orderIndex = updatedOrder,
+                    lastViewedAtMillis = existing.lastViewedAtMillis,
                     expandedNodeIds = validExpandedIds(existing.expandedNodeIds, preservedRoot),
                     sourceFileName = sourceFileName.ifBlank { existing.sourceFileName },
                     updatedAtMillis = stamp,
@@ -294,6 +350,7 @@ object LessonMergeEngine {
         doc: MindmapDocument,
         subject: String,
         sourceFileName: String,
+        orderIndex: Int,
         importedAtMillis: Long,
         updatedAtMillis: Long,
     ): LessonRecord = LessonRecord(
@@ -303,10 +360,12 @@ object LessonMergeEngine {
         outlineTitle = doc.outlineTitle,
         description = doc.description,
         status = LessonStatus.NOT_STARTED,
-        isFavorite = false,
+        isFavorite = doc.isFavorite,
         themeId = "ocean_blue",
         expandedNodeIds = defaultExpandedIds(doc.root),
         sourceFileName = sourceFileName,
+        orderIndex = orderIndex,
+        lastViewedAtMillis = 0L,
         importedAtMillis = importedAtMillis,
         updatedAtMillis = updatedAtMillis,
         document = doc,

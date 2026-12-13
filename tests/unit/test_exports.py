@@ -156,7 +156,8 @@ def test_export_png_svg_multipage_pdf_and_docx(
     # Outline without Mindmaps raises ValidationError unless include_empty_questions=True
     subj_empty = app_ctx.subject_service.create_subject(app_ctx.workspace_id, "Môn trống")
     out_empty = app_ctx.outline_service.create_outline(subj_empty.id, "Đề cương chưa có MM")
-    app_ctx.outline_service.bulk_add_questions(out_empty.id, "Câu 01: Chưa có Mindmap")
+    qs_empty = app_ctx.outline_service.bulk_add_questions(out_empty.id, "Câu 01: Chưa có Mindmap")
+    app_ctx.outline_service.update_question(qs_empty[0].id, is_favorite=True)
     with pytest.raises(ValidationError):
         app_ctx.export_service.export_outline_json(out_empty.id, tmp_path / "exports" / "none.json")
 
@@ -164,5 +165,8 @@ def test_export_png_svg_multipage_pdf_and_docx(
         out_empty.id, tmp_path / "exports" / "starter.json", include_empty_questions=True
     )
     assert res_empty_ok.exported_count == 1
+    starter_data = json.loads((tmp_path / "exports" / "starter.json").read_text(encoding="utf-8"))
+    assert starter_data["lessons"][0]["order_index"] == 1
+    assert starter_data["lessons"][0]["is_favorite"] is True
     history_after = app_ctx.export_service.list_history()
     assert any(h.export_format == "JSON" and h.scope == "outline_set" for h in history_after)

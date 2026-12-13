@@ -51,6 +51,15 @@ class ScopeFilterBar(QFrame):
         self.outline_combo.currentIndexChanged.connect(self._on_outline_changed)
         lay.addWidget(self.outline_combo, 1)
 
+        self.starred_only_btn = QPushButton("★ Quan trọng")
+        self.starred_only_btn.setCheckable(True)
+        self.starred_only_btn.setChecked(False)
+        self.starred_only_btn.setToolTip(
+            "Chỉ hiển thị các câu hỏi / Mindmap đã đánh dấu sao (★ Quan trọng / Khó)"
+        )
+        self.starred_only_btn.toggled.connect(self._on_starred_toggled)
+        lay.addWidget(self.starred_only_btn)
+
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("badgePill")
         self.count_lbl.setVisible(False)
@@ -78,8 +87,12 @@ class ScopeFilterBar(QFrame):
         return str(val) if val else None
 
     @property
+    def starred_only(self) -> bool:
+        return self.starred_only_btn.isChecked()
+
+    @property
     def has_active_filter(self) -> bool:
-        return bool(self.subject_id or self.topic_id or self.outline_set_id)
+        return bool(self.subject_id or self.topic_id or self.outline_set_id or self.starred_only)
 
     @property
     def scope_label(self) -> str:
@@ -90,6 +103,8 @@ class ScopeFilterBar(QFrame):
             parts.append(self.outline_combo.currentText())
         elif self.topic_id:
             parts.append(self.topic_combo.currentText())
+        if self.starred_only:
+            parts.append("★ Quan trọng")
         return " • ".join(parts)
 
     def set_count_text(self, text: str) -> None:
@@ -122,6 +137,7 @@ class ScopeFilterBar(QFrame):
         subject_id: str | None = None,
         topic_id: str | None = None,
         outline_set_id: str | None = None,
+        starred_only: bool | None = None,
         emit_signal: bool = True,
     ) -> None:
         self._updating = True
@@ -129,6 +145,8 @@ class ScopeFilterBar(QFrame):
             self._select_data(self.subject_combo, subject_id)
             self._populate_topics(topic_id)
             self._populate_outlines(outline_set_id)
+            if starred_only is not None:
+                self.starred_only_btn.setChecked(bool(starred_only))
             self._sync_reset_state()
         finally:
             self._updating = False
@@ -138,7 +156,13 @@ class ScopeFilterBar(QFrame):
     def reset_filters(self) -> None:
         if not self.has_active_filter:
             return
-        self.set_filters(subject_id=None, topic_id=None, outline_set_id=None, emit_signal=True)
+        self.set_filters(
+            subject_id=None,
+            topic_id=None,
+            outline_set_id=None,
+            starred_only=False,
+            emit_signal=True,
+        )
 
     def _populate_subjects(self, preferred_id: str | None) -> None:
         self.subject_combo.blockSignals(True)
@@ -224,6 +248,12 @@ class ScopeFilterBar(QFrame):
         self.filters_changed.emit()
 
     def _on_outline_changed(self, _idx: int) -> None:
+        if self._updating:
+            return
+        self._sync_reset_state()
+        self.filters_changed.emit()
+
+    def _on_starred_toggled(self, _checked: bool) -> None:
         if self._updating:
             return
         self._sync_reset_state()

@@ -225,3 +225,22 @@ def test_study_center_and_quiz_filtering_by_subject_topic_outline(app_ctx: AppCo
     assert [x.id for x in app_ctx.quiz_service.list_quiz_sets(ws, outline_set_id=o2.id)] == [
         q_o2.id
     ]
+
+    # Starred filtering, toggle_mindmap_favorite, favorite_only outline filter & global theme
+    app_ctx.outline_service.update_question(qs2[0].id, is_favorite=False)
+    starred_mms = app_ctx.mindmap_service.list_mindmaps(ws, starred_only=True)
+    assert mm_o1.id in {m.id for m in starred_mms}
+    assert mm_o2.id not in {m.id for m in starred_mms}
+
+    new_fav_state = app_ctx.mindmap_service.toggle_mindmap_favorite(mm_o2.id)
+    assert new_fav_state is True
+    assert mm_o2.id in {m.id for m in app_ctx.mindmap_service.list_mindmaps(ws, starred_only=True)}
+
+    fav_rows, _ = app_ctx.outline_service.get_outline_questions(o1.id, favorite_only=True)
+    assert [r.id for r in fav_rows] == [qs1[0].id]
+
+    updated_count = app_ctx.mindmap_service.apply_theme_to_all(ws, "dark_graphite")
+    assert updated_count == 3
+    for mm_item in app_ctx.mindmap_service.list_mindmaps(ws):
+        assert mm_item.theme_id == "dark_graphite"
+        assert app_ctx.mindmap_service.load_mindmap(mm_item.id).view_state.theme_id == "dark_graphite"

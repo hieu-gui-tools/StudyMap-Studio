@@ -203,4 +203,41 @@ class LessonMergeEngineTest {
         assertTrue(mergeResult.toSave[0].updatedAtMillis > mergeResult.toSave[1].updatedAtMillis)
         assertNull(mergeResult.toDeleteIds.firstOrNull { it == "gp_1" })
     }
+
+    @Test
+    fun naturalOrderComparator_sortsCau1To20EvenWhenCau4UpdatedOrFavorited() {
+        val l10 = makeExistingLesson("id10", "Câu 10. Điều hòa", "Sinh lý", "s10", isFavorite = false)
+            .copy(orderIndex = 10, updatedAtMillis = 100L)
+        val l4 = makeExistingLesson("id4", "Câu 04. Vận chuyển CO2", "Sinh lý", "s4", isFavorite = true)
+            .copy(orderIndex = 4, updatedAtMillis = 999999L)
+        val l1 = makeExistingLesson("id1", "Câu 01. Thông khí", "Sinh lý", "s1", isFavorite = false)
+            .copy(orderIndex = 1, updatedAtMillis = 50L)
+        val l2 = makeExistingLesson("id2", "Câu 2. Trao đổi khí", "Sinh lý", "s2", isFavorite = false)
+            .copy(orderIndex = 2, updatedAtMillis = 60L)
+        val l20 = makeExistingLesson("id20", "Câu 20. Hô hấp tế bào", "Sinh lý", "s20", isFavorite = true)
+            .copy(orderIndex = 20, updatedAtMillis = 888888L)
+
+        val sorted = listOf(l10, l4, l1, l20, l2).sortedWith(LessonMergeEngine.naturalOrderComparator)
+        assertEquals(listOf("id1", "id2", "id4", "id10", "id20"), sorted.map { it.id })
+    }
+
+    @Test
+    fun recentAndStarredSorting_worksIndependentlyOfNaturalListOrder() {
+        val a = makeExistingLesson("a", "Câu 01. A", "Sinh lý", "A", isFavorite = false)
+            .copy(orderIndex = 1, lastViewedAtMillis = 1000L)
+        val b = makeExistingLesson("b", "Câu 04. B", "Sinh lý", "B", isFavorite = true)
+            .copy(orderIndex = 4, lastViewedAtMillis = 5000L)
+        val c = makeExistingLesson("c", "Câu 02. C", "Sinh lý", "C", isFavorite = true)
+            .copy(orderIndex = 2, lastViewedAtMillis = 0L)
+
+        val recentList = listOf(a, b, c)
+            .filter { it.lastViewedAtMillis > 0L }
+            .sortedByDescending { it.lastViewedAtMillis }
+        assertEquals(listOf("b", "a"), recentList.map { it.id })
+
+        val starredList = listOf(a, b, c)
+            .filter { it.isFavorite }
+            .sortedWith(LessonMergeEngine.naturalOrderComparator)
+        assertEquals(listOf("c", "b"), starredList.map { it.id })
+    }
 }

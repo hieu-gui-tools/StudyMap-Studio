@@ -190,8 +190,55 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert ai_dlg.confirm_import_btn.isEnabled() is True
     assert ai_dlg.preview_tree.topLevelItemCount() == 1
 
-    # Outlines Page: Export JSON button exists
+    # Outlines Page: Export JSON button & Reorder with auto-renumber + Mindmap sync
     assert win.outlines_page.export_outline_json_btn.isEnabled() is True
+    win.mindmap_page.load_mindmap(mm_id)
+    win.switchTo(win.outlines_page)
+    win.outlines_page.open_target(outline_id, rows[0].id)
+    qtbot.wait(20)
+    win.outlines_page._move_selected_question(1)
+    qtbot.wait(20)
+    assert win.outlines_page._questions[1].id == rows[0].id
+    assert win.outlines_page._questions[1].question_number == "Câu 02"
+    assert win.outlines_page._questions[0].question_number == "Câu 01"
+    synced_agg = app_ctx.mindmap_service.load_mindmap(mm_id)
+    assert synced_agg.title.startswith("Câu 02.")
+    assert synced_agg.nodes[synced_agg.root_node_id].title.startswith("Câu 02.")
+    assert win.mindmap_page.controller.title.startswith("Câu 02.")
+    assert win.mindmap_page.controller.nodes[win.mindmap_page.controller.root_id].title.startswith(
+        "Câu 02."
+    )
+
+    # Outlines Page: Starred filter checkbox
+    win.outlines_page.fav_only_chk.setChecked(True)
+    qtbot.wait(15)
+    assert len(win.outlines_page._questions) == 0
+    win.outlines_page.fav_only_chk.setChecked(False)
+    qtbot.wait(15)
+    assert len(win.outlines_page._questions) == 20
+
+    # Study Center: Next/Prev question switcher + Star toggle + Starred ScopeFilterBar
+    win.switchTo(win.study_center_page)
+    mm2 = app_ctx.mindmap_service.create_mindmap(
+        app_ctx.workspace_id, "Câu 01. Ý đầu", question_id=win.outlines_page._questions[0].id
+    )
+    win.study_center_page.refresh_data()
+    assert win.study_center_page.mm_combo.count() >= 2
+    assert win.study_center_page.next_mm_btn.isEnabled() is True
+    win.study_center_page._step_mindmap(1)
+    assert win.study_center_page.prev_mm_btn.isEnabled() is True
+    win.study_center_page._toggle_current_star()
+    assert win.study_center_page.star_mm_btn.text() == "★"
+    win.study_center_page.filter_bar.starred_only_btn.setChecked(True)
+    assert win.study_center_page.mm_combo.count() == 1
+    win.study_center_page.filter_bar.reset_filters()
+
+    # Settings Page: Global Mindmap Theme applies across all cards
+    win.switchTo(win.settings_page)
+    g_idx = win.settings_page.default_mm_theme_combo.findData("medical_teal")
+    win.settings_page.default_mm_theme_combo.setCurrentIndex(g_idx)
+    assert app_ctx.mindmap_service.load_mindmap(mm_id).view_state.theme_id == "medical_teal"
+    assert app_ctx.mindmap_service.load_mindmap(mm2.id).view_state.theme_id == "medical_teal"
 
     win.cleanup()
     win.close()

@@ -18,6 +18,7 @@ from study_map_studio.export.pdf_exporter import export_mindmap_pdf
 from study_map_studio.export.svg_exporter import export_mindmap_svg
 from study_map_studio.models.export import ExportHistory
 from study_map_studio.models.outline import OutlineSet
+from study_map_studio.models.question import Question
 from study_map_studio.models.subject import Subject
 from study_map_studio.models.topic import Topic
 from study_map_studio.services.mindmap_service import MindmapAggregate, MindmapService
@@ -79,7 +80,17 @@ class ExportService:
             out = Path(dest_path)
             out.parent.mkdir(parents=True, exist_ok=True)
             schema_doc = self._mm_svc.export_schema_document(mindmap_id)
-            out.write_text(schema_doc.model_dump_json(indent=2), encoding="utf-8")
+            payload = schema_doc.model_dump(mode="json")
+            if options.subject_name:
+                payload["subject"] = options.subject_name
+            if agg.question_id:
+                with self._db.session_scope() as session:
+                    q_row = session.get(Question, agg.question_id)
+                    if q_row is not None:
+                        payload["order_index"] = int(q_row.order_index)
+                        payload["is_favorite"] = bool(q_row.is_favorite)
+                        payload["question_number"] = q_row.question_number
+            out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         else:
             raise ValidationError(f"Định dạng xuất không hỗ trợ: {fmt}")
 
@@ -161,6 +172,8 @@ class ExportService:
                 item["subject"] = subject_name
                 item["outline_title"] = outline_title
                 item["question_number"] = q.question_number
+                item["order_index"] = int(q.order_index)
+                item["is_favorite"] = bool(q.is_favorite)
                 lessons.append(item)
             elif include_empty_questions:
                 lessons.append(
@@ -175,6 +188,8 @@ class ExportService:
                         "subject": subject_name,
                         "outline_title": outline_title,
                         "question_number": q.question_number,
+                        "order_index": int(q.order_index),
+                        "is_favorite": bool(q.is_favorite),
                         "root": {
                             "id": f"q_{q.id[:8]}",
                             "title": f"{q.question_number}: {q.title}",
