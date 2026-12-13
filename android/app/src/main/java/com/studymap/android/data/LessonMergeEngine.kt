@@ -348,10 +348,8 @@ object LessonMergeEngine {
         return kept.ifEmpty { defaultExpandedIds(newRoot) }
     }
 
-    private fun defaultExpandedIds(root: MindmapNode): Set<String> = buildSet {
-        add(root.id)
-        root.children.take(3).forEach { if (it.children.isNotEmpty()) add(it.id) }
-    }
+    private fun defaultExpandedIds(root: MindmapNode): Set<String> =
+        if (root.children.isNotEmpty()) setOf(root.id) else emptySet()
 
     private fun buildFreshRecord(
         doc: MindmapDocument,

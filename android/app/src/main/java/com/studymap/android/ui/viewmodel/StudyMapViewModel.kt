@@ -121,17 +121,20 @@ data class StudyMapUiState(
     val activePlaylistSize: Int
         get() = activePlaylistIds.size
 
+    val isLastLessonInPlaylist: Boolean
+        get() = activePlaylistSize > 1 && activePlaylistIndex == activePlaylistIds.lastIndex
+
     val hasPreviousLesson: Boolean
-        get() = activePlaylistIndex > 0
+        get() = activePlaylistSize > 1 && activePlaylistIndex >= 0
 
     val hasNextLesson: Boolean
-        get() = activePlaylistIndex >= 0 && activePlaylistIndex < activePlaylistIds.lastIndex
+        get() = activePlaylistSize > 1 && activePlaylistIndex >= 0
 
-    val filteredLessons: List<LessonRecord>
+    val allScopedLessons: List<LessonRecord>
         get() {
             val normQ = JsonMindmapParser.normalizeVietnamese(searchQuery)
             val normOutline = selectedOutline?.let { JsonMindmapParser.normalizeVietnamese(it) }
-            val matched = visibleLessons.filter { lesson ->
+            return visibleLessons.filter { lesson ->
                 val matchSubj = selectedSubject == null || lesson.subject == selectedSubject
                 val matchOutline = normOutline == null ||
                     JsonMindmapParser.normalizeVietnamese(lesson.outlineTitle) == normOutline
@@ -139,17 +142,32 @@ data class StudyMapUiState(
                     normQ in JsonMindmapParser.normalizeVietnamese(
                         "${lesson.title} ${lesson.subject} ${lesson.outlineTitle} ${lesson.description}",
                     )
-                val matchFilter = when (listFilter) {
-                    LessonListFilter.ALL -> true
-                    LessonListFilter.RECENT -> lesson.lastViewedAtMillis > 0L
-                    LessonListFilter.STARRED -> lesson.isFavorite
-                }
-                matchSubj && matchOutline && matchText && matchFilter
+                matchSubj && matchOutline && matchText
+            }.sortedWith(LessonMergeEngine.naturalOrderComparator)
+        }
+
+    fun resolvePlaylistForOpen(lessonId: String): List<String> {
+        val baseList = when (listFilter) {
+            LessonListFilter.RECENT -> allScopedLessons.map { it.id }
+            LessonListFilter.ALL, LessonListFilter.STARRED -> filteredLessons.map { it.id }
+        }
+        if (lessonId in baseList) return baseList
+        val visibleAllIds = visibleLessons
+            .sortedWith(LessonMergeEngine.naturalOrderComparator)
+            .map { it.id }
+        return if (lessonId in visibleAllIds) visibleAllIds else listOf(lessonId)
+    }
+
+    val filteredLessons: List<LessonRecord>
+        get() {
+            val matched = when (listFilter) {
+                LessonListFilter.ALL -> allScopedLessons
+                LessonListFilter.RECENT -> allScopedLessons.filter { it.lastViewedAtMillis > 0L }
+                LessonListFilter.STARRED -> allScopedLessons.filter { it.isFavorite }
             }
             return when (listFilter) {
                 LessonListFilter.RECENT -> matched.sortedByDescending { it.lastViewedAtMillis }
-                LessonListFilter.ALL, LessonListFilter.STARRED ->
-                    matched.sortedWith(LessonMergeEngine.naturalOrderComparator)
+                LessonListFilter.ALL, LessonListFilter.STARRED -> matched
             }
         }
 }
@@ -401,17 +419,17 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         val playlist = if (preservePlaylist && lessonId in currentState.activePlaylistIds) {
             currentState.activePlaylistIds
         } else {
-            val filteredIds = currentState.filteredLessons.map { it.id }
-            if (lessonId in filteredIds) filteredIds else listOf(lessonId)
+            currentState.resolvePlaylistForOpen(lessonId)
         }
         val lesson = repo.markLessonViewed(lessonId) ?: existing
-        val exp = lesson.expandedNodeIds.ifEmpty { setOf(lesson.document.root.id) }
+        // Always open mindmaps starting cleanly at Level 1 (Root + Level 1 children only)
+        val level1Exp = HorizontalTreeLayoutEngine.computeExpandToLevel(lesson.document.root, 1)
         _state.update { st ->
             st.copy(
                 lessons = st.lessons.map { if (it.id == lesson.id) lesson else it },
                 activeLessonId = lessonId,
                 activePlaylistIds = playlist,
-                expandedNodeIds = exp,
+                expandedNodeIds = level1Exp,
                 selectedNodeId = lesson.document.root.id,
                 hideRevealMode = false,
                 maskedNodeIds = emptySet(),
@@ -424,9 +442,11 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openAdjacentLesson(delta: Int) {
         val st = _state.value
+        val size = st.activePlaylistIds.size
         val curIdx = st.activePlaylistIndex
-        if (curIdx < 0) return
-        val targetId = st.activePlaylistIds.getOrNull(curIdx + delta) ?: return
+        if (size <= 1 || curIdx < 0) return
+        val targetIdx = Math.floorMod(curIdx + delta, size)
+        val targetId = st.activePlaylistIds[targetIdx]
         persistActiveExpansion()
         openLesson(targetId, preservePlaylist = true)
     }

@@ -7,6 +7,8 @@ import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
 import com.studymap.android.model.MindmapDocument
 import com.studymap.android.model.MindmapNode
+import com.studymap.android.ui.viewmodel.LessonListFilter
+import com.studymap.android.ui.viewmodel.StudyMapUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -239,5 +241,63 @@ class LessonMergeEngineTest {
             .filter { it.isFavorite }
             .sortedWith(LessonMergeEngine.naturalOrderComparator)
         assertEquals(listOf("c", "b"), starredList.map { it.id })
+    }
+
+    @Test
+    fun recentFilterOpensInsideAllPlaylist_andWrapAroundNavigatesCircularly() {
+        val l1 = makeExistingLesson("q1", "Câu 01. A", "Sinh lý", "A", isFavorite = false)
+            .copy(orderIndex = 1, lastViewedAtMillis = 0L)
+        val l2 = makeExistingLesson("q2", "Câu 02. B", "Sinh lý", "B", isFavorite = true)
+            .copy(orderIndex = 2, lastViewedAtMillis = 5000L)
+        val l3 = makeExistingLesson("q3", "Câu 03. C", "Sinh lý", "C", isFavorite = false)
+            .copy(orderIndex = 3, lastViewedAtMillis = 2000L)
+
+        val recentState = StudyMapUiState(
+            lessons = listOf(l3, l1, l2),
+            listFilter = LessonListFilter.RECENT,
+            activeLessonId = "q2",
+            activePlaylistIds = emptyList(),
+        )
+        // Recent list itself shows only recently viewed items
+        assertEquals(listOf("q2", "q3"), recentState.filteredLessons.map { it.id })
+        // Clicking an item in Recent resolves its playlist inside the full "All" natural-order list
+        val resolvedFromRecent = recentState.resolvePlaylistForOpen("q2")
+        assertEquals(listOf("q1", "q2", "q3"), resolvedFromRecent)
+
+        // Wrap-around on last item keeps Previous/Next enabled and marks isLastLessonInPlaylist
+        val atLast = recentState.copy(activeLessonId = "q3", activePlaylistIds = resolvedFromRecent)
+        assertTrue(atLast.isLastLessonInPlaylist)
+        assertTrue(atLast.hasNextLesson)
+        assertTrue(atLast.hasPreviousLesson)
+        assertEquals(0, Math.floorMod(atLast.activePlaylistIndex + 1, atLast.activePlaylistSize))
+
+        val atFirst = atLast.copy(activeLessonId = "q1")
+        assertTrue(atFirst.hasPreviousLesson)
+        assertEquals(2, Math.floorMod(atFirst.activePlaylistIndex - 1, atFirst.activePlaylistSize))
+    }
+
+    @Test
+    fun newlyImportedMindmapDefaultsToLevel1ExpansionOnly() {
+        val deepJson = """
+            {
+              "schema_version": "1.0",
+              "title": "Câu 01. Thử nghiệm cấp 1",
+              "subject": "Sinh lý học",
+              "root": {
+                "id": "r1",
+                "title": "Câu 01. Thử nghiệm cấp 1",
+                "children": [
+                  {
+                    "id": "c1",
+                    "title": "Nhánh 1",
+                    "children": [{"id": "g1", "title": "Cháu 1", "children": []}]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = JsonMindmapParser.parseImportPayload(deepJson)
+        val merged = LessonMergeEngine.planMerge(emptyList(), parsed)
+        assertEquals(setOf("r1"), merged.toSave.single().expandedNodeIds)
     }
 }

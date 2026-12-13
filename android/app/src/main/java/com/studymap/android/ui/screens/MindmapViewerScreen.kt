@@ -264,7 +264,7 @@ fun MindmapViewerScreen(
                             enabled = state.hasNextLesson,
                             onClick = { onNavigateLesson(1) },
                         ) {
-                            Text("Câu tiếp")
+                            Text(if (state.isLastLessonInPlaylist) "Về câu 1" else "Câu tiếp")
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,

@@ -312,7 +312,7 @@ class LessonRepository(context: Context) {
             status = LessonStatus.STUDYING,
             isFavorite = true,
             themeId = "ocean_blue",
-            expandedNodeIds = setOf("root", "b1"),
+            expandedNodeIds = setOf("root"),
             sourceFileName = "demo_respiration.json",
             orderIndex = 1,
             lastViewedAtMillis = 0L,
