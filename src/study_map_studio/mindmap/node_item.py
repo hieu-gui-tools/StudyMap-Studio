@@ -67,6 +67,7 @@ class MindmapNodeItem(QGraphicsObject):
     """Interactive rounded-card node with child badge and progressive [+]/[-] toggle."""
 
     TOGGLE_RADIUS = 10.0
+    ADD_RADIUS = 10.5
 
     def __init__(
         self,
@@ -86,6 +87,7 @@ class MindmapNodeItem(QGraphicsObject):
         callbacks: dict[str, Callable],
         visual: MindmapVisualOptions | None = None,
         is_masked: bool = False,
+        show_quick_add: bool = False,
     ) -> None:
         super().__init__()
         self.node_id = node_data.id
@@ -104,8 +106,10 @@ class MindmapNodeItem(QGraphicsObject):
         self._callbacks = callbacks
         self.visual = visual or MindmapVisualOptions()
         self.is_masked = is_masked
+        self.show_quick_add = show_quick_add
         self._hovered = False
         self._toggle_hovered = False
+        self._add_hovered = False
         self._drag_origin: QPointF | None = None
         self._was_dragged = False
 
@@ -121,9 +125,20 @@ class MindmapNodeItem(QGraphicsObject):
         cy = self.card_height / 2.0
         return QRectF(cx - r, cy - r, r * 2, r * 2)
 
+    def quick_add_rect(self) -> QRectF:
+        """Position the inline '+' quick-add button cleanly without overlapping collapse toggle."""
+        r = self.ADD_RADIUS
+        cx = self.card_width
+        cy = 10.5 if self.child_count > 0 else (self.card_height / 2.0)
+        return QRectF(cx - r, cy - r, r * 2, r * 2)
+
     def boundingRect(self) -> QRectF:
-        pad_r = self.TOGGLE_RADIUS + 6.0 if self.child_count > 0 else 6.0
-        return QRectF(-6.0, -6.0, self.card_width + pad_r + 6.0, self.card_height + 14.0)
+        pad_r = (
+            max(self.TOGGLE_RADIUS, self.ADD_RADIUS) + 8.0
+            if (self.child_count > 0 or self.show_quick_add)
+            else 6.0
+        )
+        return QRectF(-6.0, -8.0, self.card_width + pad_r + 6.0, self.card_height + 16.0)
 
     def paint(
         self,
@@ -314,19 +329,50 @@ class MindmapNodeItem(QGraphicsObject):
             sign = "−" if self.is_expanded else "+"
             painter.drawText(t_rect_btn, Qt.AlignmentFlag.AlignCenter, sign)
 
+        # Inline quick-add '+' circle button (used in Skeleton Builder Stage 1)
+        if self.show_quick_add:
+            a_rect = self.quick_add_rect()
+            active_add = self._add_hovered or self.is_selected
+            add_border = QColor("#22C55E") if self.theme.is_dark else QColor("#16A34A")
+            if active_add:
+                add_bg = QColor("#15803D") if not self._add_hovered else QColor("#16A34A")
+                plus_color = QColor("#FFFFFF")
+            else:
+                add_bg = QColor("#14532D") if self.theme.is_dark else QColor("#DCFCE7")
+                plus_color = QColor("#86EFAC") if self.theme.is_dark else QColor("#15803D")
+            painter.setPen(QPen(add_border, 1.6))
+            painter.setBrush(add_bg)
+            painter.drawEllipse(a_rect)
+            painter.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+            painter.setPen(plus_color)
+            painter.drawText(a_rect, Qt.AlignmentFlag.AlignCenter, "+")
+
     def hoverEnterEvent(self, event) -> None:
         self._hovered = True
-        self._toggle_hovered = self.child_count > 0 and self.toggle_rect().contains(event.pos())
+        self._add_hovered = self.show_quick_add and self.quick_add_rect().adjusted(-3, -3, 3, 3).contains(event.pos())
+        self._toggle_hovered = (
+            not self._add_hovered
+            and self.child_count > 0
+            and self.toggle_rect().contains(event.pos())
+        )
+        if self._add_hovered or self._toggle_hovered:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.update()
         super().hoverEnterEvent(event)
 
     def hoverMoveEvent(self, event) -> None:
-        new_toggle = self.child_count > 0 and self.toggle_rect().contains(event.pos())
-        if new_toggle != self._toggle_hovered:
+        new_add = self.show_quick_add and self.quick_add_rect().adjusted(-3, -3, 3, 3).contains(event.pos())
+        new_toggle = (
+            not new_add
+            and self.child_count > 0
+            and self.toggle_rect().contains(event.pos())
+        )
+        if new_add != self._add_hovered or new_toggle != self._toggle_hovered:
+            self._add_hovered = new_add
             self._toggle_hovered = new_toggle
             self.setCursor(
                 Qt.CursorShape.PointingHandCursor
-                if new_toggle
+                if (new_add or new_toggle)
                 else Qt.CursorShape.ArrowCursor
             )
             self.update()
@@ -335,12 +381,19 @@ class MindmapNodeItem(QGraphicsObject):
     def hoverLeaveEvent(self, event) -> None:
         self._hovered = False
         self._toggle_hovered = False
+        self._add_hovered = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
         super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.show_quick_add and self.quick_add_rect().adjusted(-4, -4, 4, 4).contains(event.pos()):
+                event.accept()
+                cb_add = self._callbacks.get("add_child")
+                if cb_add:
+                    cb_add(self.node_id)
+                return
             if self.child_count > 0 and self.toggle_rect().adjusted(-4, -4, 4, 4).contains(event.pos()):
                 event.accept()
                 cb = self._callbacks.get("toggle_expand")

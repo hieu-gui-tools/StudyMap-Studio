@@ -242,7 +242,7 @@ class StructureRecallWidget(QWidget):
         self.s1_add_child_btn.setProperty("compactIcon", True)
         self.s1_add_child_btn.setFixedHeight(30)
         self.s1_add_child_btn.setToolTip("Thêm nhánh con cho node đang chọn (Tab)")
-        self.s1_add_child_btn.clicked.connect(self.add_structure_child)
+        self.s1_add_child_btn.clicked.connect(lambda _c=False: self.add_structure_child())
 
         self.s1_add_sib_btn = QPushButton("↳")
         self.s1_add_sib_btn.setProperty("compactIcon", True)
@@ -300,9 +300,11 @@ class StructureRecallWidget(QWidget):
 
         split = QSplitter(Qt.Orientation.Horizontal)
 
-        # Stage 1 Visual Mindmap Skeleton Canvas
+        # Stage 1 Visual Mindmap Skeleton Canvas (with inline '+' quick-add on every eligible card)
         self.s1_ctrl = MindmapDocumentController(self)
         self.s1_scene = MindmapScene(self.s1_ctrl, self)
+        self.s1_scene.show_quick_add_button = True
+        self.s1_scene.quick_add_max_depth = self._max_depth
         self.s1_canvas = MindmapCanvasView(self.s1_scene, self)
         self.s1_canvas.action_requested.connect(self._on_s1_canvas_shortcut)
         self.s1_scene.set_callbacks(
@@ -311,7 +313,7 @@ class StructureRecallWidget(QWidget):
                 "toggle_expand": self.s1_ctrl.toggle_expand,
                 "moved": lambda *_a: None,
                 "focus_title_editor": lambda _nid: self.s1_label_edit.setFocus(),
-                "add_child": lambda nid: (self.s1_ctrl.select_node(nid), self.add_structure_child()),
+                "add_child": lambda nid: self.add_structure_child(parent_id=nid),
                 "add_sibling": lambda nid: (self.s1_ctrl.select_node(nid), self.add_structure_sibling()),
                 "expand_branch": self.s1_ctrl.expand_branch,
                 "collapse_branch": self.s1_ctrl.collapse_branch,
@@ -546,6 +548,7 @@ class StructureRecallWidget(QWidget):
 
     def set_depth_level(self, max_depth: int) -> None:
         self._max_depth = int(max_depth)
+        self.s1_scene.quick_add_max_depth = self._max_depth
         for d_val, btn in self.depth_buttons.items():
             btn.blockSignals(True)
             btn.setChecked(d_val == self._max_depth)
@@ -636,10 +639,9 @@ class StructureRecallWidget(QWidget):
         self.s1_status_pill.setText(f"Mục tiêu: {depth_level_label(self._max_depth)}")
         self._set_s1_feedback(
             f"### 🎯 Hướng dẫn Bước 1 ({depth_level_label(self._max_depth)})\n"
-            "1. Chọn **Root** (hoặc một nhánh bất kỳ) rồi bấm **`➕`** (hoặc phím `Tab`) để thêm nhánh con.\n"
-            "2. Bấm **`↳`** (hoặc `Enter`) để thêm nhánh cùng cấp.\n"
-            "3. Bạn có thể giữ tên mặc định (`Nhánh 1`, `Nhánh 1.1`...) hoặc gõ tên gợi nhớ ở ô phía trên.\n"
-            "4. Bấm **`✅ Kiểm tra cấu trúc`** để xem bạn đã nhớ đúng số nhánh và cách phân cấp chưa."
+            "1. Bấm thẳng nút **`+`** màu xanh ngay trên cạnh phải của **Root** hoặc bất kỳ nhánh nào để thêm nhánh con nhanh (hoặc dùng phím `Tab` / `Enter`).\n"
+            "2. Chọn một nhánh và gõ tên gợi nhớ tùy chọn ở ô phía trên (hoặc giữ nguyên `Nhánh 1`, `Nhánh 1.1`...).\n"
+            "3. Bấm **`✅ Kiểm tra cấu trúc`** để xem bạn đã nhớ đúng số nhánh và cách phân cấp chưa."
         )
         self._sync_s1_label_from_selection()
         QTimer.singleShot(25, self.s1_canvas.fit_to_screen)
@@ -656,11 +658,11 @@ class StructureRecallWidget(QWidget):
             return f"{p_title}.{next_idx}"
         return f"Nhánh con {next_idx}"
 
-    def add_structure_child(self) -> str | None:
+    def add_structure_child(self, parent_id: str | None = None) -> str | None:
         if self._agg is None or not self.s1_ctrl.root_id:
             return None
-        parent_id = self.s1_ctrl.view_state.selected_node_id or self.s1_ctrl.root_id
-        parent = self.s1_ctrl.nodes.get(parent_id)
+        resolved_parent = parent_id or self.s1_ctrl.view_state.selected_node_id or self.s1_ctrl.root_id
+        parent = self.s1_ctrl.nodes.get(resolved_parent)
         if parent is None:
             return None
         next_depth = parent.depth + 1
@@ -671,17 +673,17 @@ class StructureRecallWidget(QWidget):
             return None
 
         new_id = f"u_{uuid.uuid4().hex[:8]}"
-        siblings = self.s1_ctrl.children_of(parent_id)
+        siblings = self.s1_ctrl.children_of(resolved_parent)
         nd = NodeData(
             id=new_id,
-            parent_id=parent_id,
-            title=self._next_branch_name(parent_id),
+            parent_id=resolved_parent,
+            title=self._next_branch_name(resolved_parent),
             sort_order=len(siblings),
             depth=next_depth,
             node_type="leaf",
         )
         self.s1_ctrl.nodes[new_id] = nd
-        self.s1_ctrl.view_state.expanded_ids.add(parent_id)
+        self.s1_ctrl.view_state.expanded_ids.add(resolved_parent)
         self.s1_ctrl.view_state.selected_node_id = new_id
         self.s1_ctrl.structure_changed.emit()
         self.s1_ctrl.selection_changed.emit(new_id)

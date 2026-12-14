@@ -30,6 +30,8 @@ class MindmapScene(QGraphicsScene):
         self.active_search_hit: str | None = None
         self.masked_node_ids: set[str] = set()
         self.transparent_background = False
+        self.show_quick_add_button = False
+        self.quick_add_max_depth = 0  # 0 = all depths allowed
         self._callbacks: dict[str, Callable] = {}
 
     def set_callbacks(self, callbacks: dict[str, Callable]) -> None:
@@ -108,6 +110,9 @@ class MindmapScene(QGraphicsScene):
                 theme,
                 d1_map,
             )
+            can_quick_add = self.show_quick_add_button and (
+                self.quick_add_max_depth <= 0 or nd.depth < self.quick_add_max_depth
+            )
             item = MindmapNodeItem(
                 nd,
                 width=box.width,
@@ -124,6 +129,7 @@ class MindmapScene(QGraphicsScene):
                 callbacks=self._callbacks,
                 visual=vis_opts,
                 is_masked=(nid in self.masked_node_ids),
+                show_quick_add=can_quick_add,
             )
             item.setPos(box.x, box.y)
             self.addItem(item)

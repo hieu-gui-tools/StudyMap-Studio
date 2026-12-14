@@ -249,17 +249,30 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     rp = win.study_center_page.recall_practice
     rp.set_depth_level(1)
     qtbot.wait(20)
-    # Stage 1: build 3 main branches for the seeded physiology mindmap -> 100% match at Level 1
-    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
-    rp.add_structure_child()
-    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
-    rp.add_structure_child()
-    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
-    rp.add_structure_child()
+    # Stage 1: inline '+' button exists on Root and adds branches directly without top toolbar
+    root_item = rp.s1_scene.node_items[rp.s1_ctrl.root_id]
+    assert root_item.show_quick_add is True
+    for _ in range(3):
+        # Invoke the exact callback triggered by clicking the inline '+' circle on Root
+        rp.s1_scene._callbacks["add_child"](rp.s1_ctrl.root_id)
+    # At depth=1, child cards should not display '+' (already at max depth)
+    child_ids = [nid for nid in rp.s1_ctrl.nodes if nid != rp.s1_ctrl.root_id]
+    assert len(child_ids) == 3
+    assert all(rp.s1_scene.node_items[cid].show_quick_add is False for cid in child_ids)
     s1_res = rp.check_structure()
     assert s1_res is not None
     assert s1_res.is_exact_match is True
     assert s1_res.accuracy_percent == 100.0
+
+    # At depth=2, Level 1 child cards DO display inline '+' so user can sprout Level 2 branches directly
+    rp.set_depth_level(2)
+    qtbot.wait(15)
+    c1_id = rp.add_structure_child(parent_id=rp.s1_ctrl.root_id)
+    assert c1_id is not None
+    assert rp.s1_scene.node_items[c1_id].show_quick_add is True
+    c1_sub = rp.add_structure_child(parent_id=c1_id)
+    assert c1_sub is not None
+    assert rp.s1_scene.node_items[c1_sub].show_quick_add is False
 
     # Stage 2: switch to Cloze Fill, test depth 2 & All, fill first slot, grade offline & build AI prompt
     rp.set_stage(1)
