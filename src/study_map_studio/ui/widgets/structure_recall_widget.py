@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import random
 import uuid
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -14,6 +15,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
@@ -42,6 +45,7 @@ from study_map_studio.learning.structure_recall import (
     extract_target_subtree,
     format_offline_report_markdown,
     render_feedback_html,
+    render_filled_sentence,
 )
 from study_map_studio.mindmap.canvas import MindmapCanvasView
 from study_map_studio.mindmap.engine import MindmapDocumentController
@@ -53,7 +57,7 @@ from study_map_studio.ui.themes.app_theme import normalize_theme_name
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 
 
-def _safe_clear_layout(layout: QVBoxLayout) -> None:
+def _safe_clear_layout(layout: QLayout) -> None:
     """Safely remove dynamic child widgets using hide() + deleteLater() (never setParent(None))."""
     while layout.count():
         item = layout.takeAt(0)
@@ -62,7 +66,101 @@ def _safe_clear_layout(layout: QVBoxLayout) -> None:
             w.hide()
             w.deleteLater()
         elif item.layout() is not None:
-            _safe_clear_layout(item.layout())  # type: ignore[arg-type]
+            _safe_clear_layout(item.layout())
+
+
+class FlowLayout(QLayout):
+    """Lightweight wrapping horizontal flow layout for inline Cloze segments and word pills."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        margin: int = 0,
+        h_spacing: int = 6,
+        v_spacing: int = 6,
+    ) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        if margin >= 0:
+            self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self) -> None:
+        while self.count():
+            self.takeAt(0)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, max(60, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, *, test_only: bool) -> int:
+        m = self.contentsMargins()
+        effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        max_right = effective.right()
+
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._h_space
+            if line_height > 0 and x + hint.width() > max_right + 1:
+                x = effective.x()
+                y += line_height + self._v_space
+                next_x = x + hint.width() + self._h_space
+                line_height = 0
+
+            if not test_only:
+                # Vertically center shorter labels beside slightly taller QLineEdit boxes
+                item_h = hint.height()
+                if item_h < line_height:
+                    y_off = y + (line_height - item_h) // 2
+                else:
+                    y_off = y
+                item.setGeometry(QRect(QPoint(x, y_off), hint))
+
+            x = next_x
+            line_height = max(line_height, hint.height())
+
+        return (y + line_height - rect.y()) + m.bottom()
 
 
 class _PasteAIResponseDialog(QDialog):
@@ -126,13 +224,17 @@ class StructureRecallWidget(QWidget):
         self._s1_result: StructureCheckResult | None = None
         self._s2_slots: list[BranchFillSlot] = []
         self._s2_answers: dict[str, str] = {}
+        self._s2_blank_answers: dict[str, list[str]] = {}
         self._s2_result: FillCheckResult | None = None
         self._s1_feedback_md: str = ""
         self._s2_feedback_md: str = ""
         self._slot_inputs: dict[str, QLineEdit] = {}
+        self._slot_blank_inputs: dict[str, list[QLineEdit]] = {}
         self._slot_status_labels: dict[str, QLabel] = {}
         self._slot_hint_labels: dict[str, QLabel] = {}
+        self._slot_hint_levels: dict[str, int] = {}
         self._slot_cards: dict[str, QFrame] = {}
+        self._active_blank_edit: QLineEdit | None = None
         self._syncing_s1_label = False
         self._ai_task_name = "structure_recall_ai_review"
 
@@ -458,64 +560,107 @@ class StructureRecallWidget(QWidget):
         fill_card.setObjectName("SectionCard")
         f_lay = QVBoxLayout(fill_card)
         f_lay.setContentsMargins(12, 10, 12, 10)
-        f_lay.setSpacing(8)
+        f_lay.setSpacing(6)
 
         f_top = QHBoxLayout()
         f_top.setSpacing(6)
         f_top.addWidget(QLabel("Kiểu điền:"))
         self.s2_mode_combo = QComboBox()
-        self.s2_mode_combo.addItem("Mẫu câu gợi mở (Cloze)", "cloze")
+        self.s2_mode_combo.addItem("Thông minh (Cụm từ & Số liệu)", "cloze_smart")
+        self.s2_mode_combo.addItem("Dễ (Gợi chữ cái đầu)", "cloze_easy")
+        self.s2_mode_combo.addItem("Khó (Ẩn toàn bộ tên nhánh)", "cloze_hard")
         self.s2_mode_combo.addItem("Khung trống (Tự nhớ 100%)", "blank")
-        self.s2_mode_combo.currentIndexChanged.connect(lambda _i: self._rebuild_stage2_slots())
+        self.s2_mode_combo.currentIndexChanged.connect(self._on_stage2_mode_changed)
         f_top.addWidget(self.s2_mode_combo, 1)
 
-        self.s2_hint_all_btn = QPushButton("💡 Gợi ý từ khóa")
-        self.s2_hint_all_btn.setToolTip("Hiện gợi ý từ khóa trọng tâm cho tất cả các nhánh")
+        self.s2_wordbank_btn = QPushButton("🎲 Ngân hàng từ")
+        self.s2_wordbank_btn.setCheckable(True)
+        self.s2_wordbank_btn.setToolTip(
+            "Hiện/ẩn danh sách xáo trộn các cụm từ & số liệu cần điền để bấm chọn nhanh"
+        )
+        self.s2_wordbank_btn.toggled.connect(self._toggle_wordbank)
+        f_top.addWidget(self.s2_wordbank_btn)
+
+        self.s2_hint_all_btn = QPushButton("💡 Gợi ý")
+        self.s2_hint_all_btn.setToolTip(
+            "Bấm liên tiếp để xem gợi ý 3 mức cho tất cả các nhánh (Chữ cái đầu → Mở rộng → Đáp án)"
+        )
         self.s2_hint_all_btn.clicked.connect(self._reveal_all_slot_hints)
         f_top.addWidget(self.s2_hint_all_btn)
 
-        self.s2_clear_btn = QPushButton("↺ Xóa bài làm")
+        self.s2_clear_btn = QPushButton("↺ Xóa")
         self.s2_clear_btn.setToolTip("Xóa toàn bộ nội dung bạn đã điền để làm lại")
         self.s2_clear_btn.clicked.connect(self._clear_stage2_answers)
         f_top.addWidget(self.s2_clear_btn)
+        f_lay.addLayout(f_top)
+
+        # Row 2: Mindmap Preview Zoom Bar
+        f_zoom = QHBoxLayout()
+        f_zoom.setSpacing(6)
+        preview_lbl = QLabel("Sơ đồ xem trước trực tiếp • Nhấn Enter để chuyển ô tiếp theo")
+        preview_lbl.setObjectName("mutedLabel")
+        f_zoom.addWidget(preview_lbl, 1)
 
         self.s2_fit_btn = QPushButton("⛶")
         self.s2_fit_btn.setProperty("compactIcon", True)
-        self.s2_fit_btn.setFixedHeight(30)
+        self.s2_fit_btn.setFixedHeight(28)
         self.s2_fit_btn.setToolTip("Căn sơ đồ Mindmap vừa màn hình (Ctrl+0)")
         self.s2_fit_btn.clicked.connect(lambda: self.s2_canvas.fit_to_screen())
-        f_top.addWidget(self.s2_fit_btn)
+        f_zoom.addWidget(self.s2_fit_btn)
 
         self.s2_zoom_out_btn = QPushButton("－")
         self.s2_zoom_out_btn.setProperty("compactIcon", True)
-        self.s2_zoom_out_btn.setFixedHeight(30)
+        self.s2_zoom_out_btn.setFixedHeight(28)
         self.s2_zoom_out_btn.setToolTip("Thu nhỏ sơ đồ (Ctrl+-)")
         self.s2_zoom_out_btn.clicked.connect(self.s2_canvas.zoom_out)
-        f_top.addWidget(self.s2_zoom_out_btn)
+        f_zoom.addWidget(self.s2_zoom_out_btn)
 
         self.s2_zoom_lbl = QLabel("100%")
         self.s2_zoom_lbl.setMinimumWidth(40)
         self.s2_zoom_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        f_top.addWidget(self.s2_zoom_lbl)
+        f_zoom.addWidget(self.s2_zoom_lbl)
 
         self.s2_zoom_in_btn = QPushButton("＋")
         self.s2_zoom_in_btn.setProperty("compactIcon", True)
-        self.s2_zoom_in_btn.setFixedHeight(30)
+        self.s2_zoom_in_btn.setFixedHeight(28)
         self.s2_zoom_in_btn.setToolTip("Phóng to sơ đồ (Ctrl++)")
         self.s2_zoom_in_btn.clicked.connect(self.s2_canvas.zoom_in)
-        f_top.addWidget(self.s2_zoom_in_btn)
+        f_zoom.addWidget(self.s2_zoom_in_btn)
 
         self.s2_reset_zoom_btn = QPushButton("1:1")
         self.s2_reset_zoom_btn.setProperty("compactIcon", True)
-        self.s2_reset_zoom_btn.setFixedHeight(30)
+        self.s2_reset_zoom_btn.setFixedHeight(28)
         self.s2_reset_zoom_btn.setToolTip("Đặt lại tỉ lệ 100%")
         self.s2_reset_zoom_btn.clicked.connect(self.s2_canvas.reset_view)
-        f_top.addWidget(self.s2_reset_zoom_btn)
+        f_zoom.addWidget(self.s2_reset_zoom_btn)
 
         self.s2_canvas.zoom_changed.connect(
             lambda z: self.s2_zoom_lbl.setText(f"{int(round(z * 100))}%")
         )
-        f_lay.addLayout(f_top)
+        f_lay.addLayout(f_zoom)
+
+        # Collapsible Word Bank Card
+        self.s2_wordbank_card = QFrame()
+        self.s2_wordbank_card.setObjectName("SubCard")
+        self.s2_wordbank_card.setVisible(False)
+        wb_lay = QVBoxLayout(self.s2_wordbank_card)
+        wb_lay.setContentsMargins(10, 8, 10, 8)
+        wb_lay.setSpacing(6)
+        wb_hdr = QHBoxLayout()
+        wb_hdr.setSpacing(6)
+        wb_title = QLabel("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+        wb_title.setObjectName("mutedLabel")
+        wb_hdr.addWidget(wb_title, 1)
+        self.s2_wb_shuffle_btn = QPushButton("🔀 Trộn")
+        self.s2_wb_shuffle_btn.setFixedHeight(26)
+        self.s2_wb_shuffle_btn.setToolTip("Xáo trộn lại thứ tự các cụm từ")
+        self.s2_wb_shuffle_btn.clicked.connect(self._rebuild_wordbank_pills)
+        wb_hdr.addWidget(self.s2_wb_shuffle_btn)
+        wb_lay.addLayout(wb_hdr)
+        self._s2_wordbank_host = QWidget()
+        self._s2_wordbank_layout = FlowLayout(self._s2_wordbank_host, h_spacing=6, v_spacing=6)
+        wb_lay.addWidget(self._s2_wordbank_host)
+        f_lay.addWidget(self.s2_wordbank_card)
 
         self.s2_slots_scroll = QScrollArea()
         self.s2_slots_scroll.setWidgetResizable(True)
@@ -606,6 +751,9 @@ class StructureRecallWidget(QWidget):
         self._s1_result = None
         self._s2_result = None
         self._s2_answers.clear()
+        self._s2_blank_answers.clear()
+        self._slot_hint_levels.clear()
+        self._active_blank_edit = None
         self.mm_title_lbl.setText(agg.title)
         self.mm_title_lbl.setToolTip(agg.title)
         self.reset_stage1_skeleton()
@@ -617,10 +765,14 @@ class StructureRecallWidget(QWidget):
         self._s2_result = None
         self._s2_slots = []
         self._s2_answers.clear()
+        self._s2_blank_answers.clear()
+        self._slot_hint_levels.clear()
+        self._active_blank_edit = None
         self.mm_title_lbl.setText("Không có Mindmap phù hợp")
         self.s1_ctrl.clear_document()
         self.s2_ctrl.clear_document()
         self._clear_slot_widgets()
+        _safe_clear_layout(self._s2_wordbank_layout)
         self._render_empty_feedback()
 
     def sync_nav_buttons(self, can_prev: bool, can_next: bool) -> None:
@@ -967,18 +1119,131 @@ class StructureRecallWidget(QWidget):
     # ------------------------------------------------------------------
     # Stage 2: Cloze Sentence-Template Fill + Offline & AI Review
     # ------------------------------------------------------------------
+    @staticmethod
+    def _apply_blank_status_style(edit: QLineEdit, status: str) -> None:
+        if status == "correct":
+            edit.setStyleSheet(
+                "QLineEdit { border: 1.5px solid #16A34A; background-color: rgba(22, 163, 74, 0.12); }"
+            )
+        elif status == "partial":
+            edit.setStyleSheet(
+                "QLineEdit { border: 1.5px solid #D97706; background-color: rgba(217, 119, 6, 0.12); }"
+            )
+        elif status == "wrong":
+            edit.setStyleSheet(
+                "QLineEdit { border: 1.5px solid #DC2626; background-color: rgba(220, 38, 38, 0.12); }"
+            )
+        else:
+            edit.setStyleSheet("")
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if isinstance(watched, QLineEdit) and event.type() == QEvent.Type.FocusIn:
+            if watched.property("slotNodeId"):
+                self._active_blank_edit = watched
+        return super().eventFilter(watched, event)
+
+    def _on_stage2_mode_changed(self, _index: int = 0) -> None:
+        self._s2_blank_answers.clear()
+        self._s2_answers.clear()
+        self._slot_hint_levels.clear()
+        self._s2_result = None
+        self._rebuild_stage2_slots()
+
+    def _toggle_wordbank(self, checked: bool) -> None:
+        self.s2_wordbank_card.setVisible(checked)
+        if checked:
+            self._rebuild_wordbank_pills()
+
+    def _rebuild_wordbank_pills(self) -> None:
+        _safe_clear_layout(self._s2_wordbank_layout)
+        terms: list[str] = []
+        seen: set[str] = set()
+        for slot in self._s2_slots:
+            if slot.cloze_blanks:
+                for b in slot.cloze_blanks:
+                    ans = b.answer.strip()
+                    key = ans.casefold()
+                    if ans and key not in seen:
+                        seen.add(key)
+                        terms.append(ans)
+            else:
+                for t in slot.blank_terms:
+                    ans = t.strip()
+                    key = ans.casefold()
+                    if ans and key not in seen:
+                        seen.add(key)
+                        terms.append(ans)
+
+        if not terms:
+            empty_lbl = QLabel("Chưa có cụm từ gợi ý trong phạm vi đang chọn.")
+            empty_lbl.setObjectName("mutedLabel")
+            self._s2_wordbank_layout.addWidget(empty_lbl)
+            return
+
+        shuffled = list(terms)
+        random.shuffle(shuffled)
+        for word in shuffled:
+            pill = QPushButton(word)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.setToolTip(f"Bấm để điền '{word}' vào ô đang chọn")
+            pill.clicked.connect(lambda _c, w=word, btn=pill: self._insert_wordbank_term(w, btn))
+            self._s2_wordbank_layout.addWidget(pill)
+
+    def _insert_wordbank_term(self, term: str, pill: QPushButton | None = None) -> None:
+        target = self._active_blank_edit
+        if target is None or not target.property("slotNodeId"):
+            # Fallback: first empty blank across ordered slots, or very first blank
+            first_any: QLineEdit | None = None
+            for slot in self._s2_slots:
+                for ed in self._slot_blank_inputs.get(slot.node_id, []):
+                    if first_any is None:
+                        first_any = ed
+                    if not ed.text().strip():
+                        target = ed
+                        break
+                if target is not None:
+                    break
+            if target is None:
+                target = first_any
+
+        if target is None:
+            return
+        nid = str(target.property("slotNodeId") or "")
+        b_idx = int(target.property("blankIdx") or 0)
+        target.setText(term)
+        if pill is not None:
+            pill.setEnabled(False)
+        if nid:
+            self._focus_next_blank(nid, b_idx)
+
+    def _focus_next_blank(self, node_id: str, blank_idx: int) -> None:
+        ordered: list[QLineEdit] = []
+        current_pos = -1
+        for slot in self._s2_slots:
+            for idx, ed in enumerate(self._slot_blank_inputs.get(slot.node_id, [])):
+                if slot.node_id == node_id and idx == blank_idx:
+                    current_pos = len(ordered)
+                ordered.append(ed)
+        if current_pos >= 0 and current_pos + 1 < len(ordered):
+            nxt = ordered[current_pos + 1]
+            nxt.setFocus()
+            self._active_blank_edit = nxt
+
     def _clear_slot_widgets(self) -> None:
         self._slot_inputs.clear()
+        self._slot_blank_inputs.clear()
         self._slot_status_labels.clear()
         self._slot_hint_labels.clear()
+        self._slot_hint_levels.clear()
         self._slot_cards.clear()
+        self._active_blank_edit = None
         _safe_clear_layout(self._s2_slots_layout)
 
     def _rebuild_stage2_slots(self) -> None:
         self._clear_slot_widgets()
         if self._agg is None:
             return
-        blank_mode = str(self.s2_mode_combo.currentData() or "cloze")
+        blank_mode = str(self.s2_mode_combo.currentData() or "cloze_smart")
         self._s2_slots = build_fill_slots(
             self._agg.nodes,
             self._agg.root_node_id,
@@ -987,24 +1252,31 @@ class StructureRecallWidget(QWidget):
         )
         self._s2_result = None
 
-        # Build live Stage 2 visual Mindmap preview
-        self._sync_stage2_canvas()
-
         if not self._s2_slots:
+            self._sync_stage2_canvas()
             lbl = QLabel("Mindmap này chưa có nhánh con trong cấp độ đã chọn.")
             lbl.setObjectName("mutedLabel")
             self._s2_slots_layout.addWidget(lbl)
             self._s2_slots_layout.addStretch(1)
             self.s2_score_lbl.setText("Không có nhánh để điền")
+            if self.s2_wordbank_card.isVisible():
+                self._rebuild_wordbank_pills()
             return
 
         for slot in self._s2_slots:
+            blank_count = max(1, len(slot.cloze_blanks))
+            existing_b = self._s2_blank_answers.get(slot.node_id)
+            if existing_b is None or len(existing_b) != blank_count:
+                self._s2_blank_answers[slot.node_id] = (list(existing_b or []) + [""] * blank_count)[
+                    :blank_count
+                ]
+
             card = QFrame()
             card.setObjectName("SubCard")
             c_lay = QVBoxLayout(card)
             indent_left = 10 + max(0, slot.depth - 1) * 18
             c_lay.setContentsMargins(indent_left, 8, 10, 8)
-            c_lay.setSpacing(5)
+            c_lay.setSpacing(6)
 
             hdr = QHBoxLayout()
             hdr.setSpacing(6)
@@ -1027,15 +1299,84 @@ class StructureRecallWidget(QWidget):
             hint_btn = QPushButton("💡")
             hint_btn.setProperty("compactIcon", True)
             hint_btn.setFixedHeight(26)
-            hint_btn.setToolTip("Xem gợi ý từ khóa cho nhánh này")
+            hint_btn.setToolTip(
+                "Bấm liên tiếp để xem gợi ý 3 mức: Mức 1 (Chữ cái đầu) → Mức 2 (Mở rộng) → Mức 3 (Lộ đáp án)"
+            )
             hint_btn.clicked.connect(lambda _c, sid=slot.node_id: self._toggle_single_hint(sid))
             hdr.addWidget(hint_btn)
             c_lay.addLayout(hdr)
 
-            tpl_lbl = QLabel(f"Mẫu câu: {slot.sentence_template}")
-            tpl_lbl.setWordWrap(True)
-            tpl_lbl.setStyleSheet("font-weight: 600;")
-            c_lay.addWidget(tpl_lbl)
+            slot_edits: list[QLineEdit] = []
+            b_vals = self._s2_blank_answers[slot.node_id]
+
+            if slot.cloze_mode == "blank" or not slot.cloze_segments:
+                tpl_lbl = QLabel(slot.sentence_template)
+                tpl_lbl.setObjectName("mutedLabel")
+                tpl_lbl.setWordWrap(True)
+                c_lay.addWidget(tpl_lbl)
+
+                edit = QLineEdit()
+                ph = slot.cloze_blanks[0].placeholder if slot.cloze_blanks else "Tự nhớ nội dung..."
+                edit.setPlaceholderText(ph)
+                edit.setProperty("slotNodeId", slot.node_id)
+                edit.setProperty("blankIdx", 0)
+                edit.installEventFilter(self)
+                if b_vals[0]:
+                    edit.blockSignals(True)
+                    edit.setText(b_vals[0])
+                    edit.blockSignals(False)
+                edit.textChanged.connect(
+                    lambda txt, sid=slot.node_id, bi=0: self._on_blank_text_changed(sid, bi, txt)
+                )
+                edit.returnPressed.connect(
+                    lambda sid=slot.node_id, bi=0: self._focus_next_blank(sid, bi)
+                )
+                c_lay.addWidget(edit)
+                slot_edits.append(edit)
+            else:
+                flow_host = QWidget()
+                flow_lay = FlowLayout(flow_host, margin=0, h_spacing=5, v_spacing=6)
+                for seg in slot.cloze_segments:
+                    if not seg.is_blank:
+                        cleaned_chunk = seg.text.strip()
+                        if not cleaned_chunk:
+                            continue
+                        # Split long text chunks into <= 3-word labels so FlowLayout wraps cleanly around blanks
+                        words_seg = cleaned_chunk.split()
+                        for pos in range(0, len(words_seg), 3):
+                            piece = " ".join(words_seg[pos : pos + 3])
+                            lbl_seg = QLabel(piece)
+                            lbl_seg.setStyleSheet("font-weight: 600;")
+                            flow_lay.addWidget(lbl_seg)
+                    else:
+                        b_idx = seg.blank_index
+                        b_item = slot.cloze_blanks[b_idx]
+                        b_edit = QLineEdit()
+                        b_edit.setPlaceholderText(b_item.placeholder)
+                        b_edit.setToolTip(f"Ô trống [{b_idx + 1}] — nhấn Enter để chuyển tiếp")
+                        # Size blank width cleanly to expected answer / placeholder hint length
+                        ref_len = max(len(b_item.answer), min(18, len(b_item.placeholder)))
+                        min_w = max(92, min(280, ref_len * 9 + 30))
+                        b_edit.setMinimumWidth(min_w)
+                        b_edit.setMaximumWidth(min(360, min_w + 80))
+                        b_edit.setProperty("slotNodeId", slot.node_id)
+                        b_edit.setProperty("blankIdx", b_idx)
+                        b_edit.installEventFilter(self)
+                        if b_idx < len(b_vals) and b_vals[b_idx]:
+                            b_edit.blockSignals(True)
+                            b_edit.setText(b_vals[b_idx])
+                            b_edit.blockSignals(False)
+                        b_edit.textChanged.connect(
+                            lambda txt, sid=slot.node_id, bi=b_idx: self._on_blank_text_changed(
+                                sid, bi, txt
+                            )
+                        )
+                        b_edit.returnPressed.connect(
+                            lambda sid=slot.node_id, bi=b_idx: self._focus_next_blank(sid, bi)
+                        )
+                        flow_lay.addWidget(b_edit)
+                        slot_edits.append(b_edit)
+                c_lay.addWidget(flow_host)
 
             hint_lbl = QLabel("")
             hint_lbl.setObjectName("mutedLabel")
@@ -1044,26 +1385,24 @@ class StructureRecallWidget(QWidget):
             self._slot_hint_labels[slot.node_id] = hint_lbl
             c_lay.addWidget(hint_lbl)
 
-            edit = QLineEdit()
-            edit.setPlaceholderText("Điền từ còn thiếu hoặc nội dung chính của nhánh này...")
-            if slot.node_id in self._s2_answers:
-                edit.setText(self._s2_answers[slot.node_id])
-            edit.textChanged.connect(lambda txt, sid=slot.node_id: self._on_slot_text_changed(sid, txt))
-            self._slot_inputs[slot.node_id] = edit
-            c_lay.addWidget(edit)
-
+            if slot_edits:
+                self._slot_blank_inputs[slot.node_id] = slot_edits
+                self._slot_inputs[slot.node_id] = slot_edits[0]
             self._slot_cards[slot.node_id] = card
             self._s2_slots_layout.addWidget(card)
 
         self._s2_slots_layout.addStretch(1)
+        if self.s2_wordbank_card.isVisible():
+            self._rebuild_wordbank_pills()
+        self._sync_stage2_canvas()
         self.s2_score_lbl.setText(
             f"Sẵn sàng: {len(self._s2_slots)} nhánh ({depth_level_label(self._max_depth)})"
         )
         self._set_s2_feedback(
-            f"### ✍️ Bước 2: Điền nội dung vào mẫu câu ({depth_level_label(self._max_depth)})\n"
-            f"- Có **{len(self._s2_slots)} nhánh** cần hoàn thiện theo mẫu câu bên trái.\n"
-            "- Khi bạn gõ, sơ đồ Mindmap xem trước phía trên sẽ tự điền trực tiếp theo bài làm.\n"
-            "- Làm xong hãy bấm **`✅ Chấm Offline`** để kiểm tra từ khóa tức thì, hoặc bấm **`🤖 Nhờ AI chấm`** / **`📋 Copy Prompt AI`** để AI nhận xét, gợi ý điểm quan trọng và giải thích sâu."
+            f"### ✍️ Bước 2: Điền ý Cloze thông minh ({depth_level_label(self._max_depth)})\n"
+            f"- Có **{len(self._s2_slots)} nhánh** cần hoàn thiện theo cụm từ & số liệu trọng tâm.\n"
+            "- Mẹo học nhanh: bấm **`🎲 Ngân hàng từ`** để hiện các cụm từ gợi ý, hoặc bấm **`💡`** từng nhánh để xem gợi ý 3 mức tăng dần.\n"
+            "- Khi hoàn tất hãy bấm **`✅ Chấm Offline`** để kiểm tra từng ô trống, hoặc bấm **`🤖 Nhờ AI chấm`** / **`📋 Copy Prompt AI`** để AI giải thích chuyên sâu."
         )
 
     def _sync_stage2_canvas(self, *, fit_view: bool = True) -> None:
@@ -1094,7 +1433,10 @@ class StructureRecallWidget(QWidget):
                 )
             else:
                 slot = slot_by_id.get(nid)
-                ans = self._s2_answers.get(nid, "").strip()
+                b_list = self._s2_blank_answers.get(nid, [])
+                any_filled = any(x.strip() for x in b_list)
+                filled_str = render_filled_sentence(slot, b_list) if (slot and any_filled) else ""
+                ans = filled_str or self._s2_answers.get(nid, "").strip()
                 ev = eval_by_id.get(nid)
                 icon = ""
                 if ev is not None:
@@ -1134,15 +1476,31 @@ class StructureRecallWidget(QWidget):
         if fit_view:
             QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
 
-    def _on_slot_text_changed(self, node_id: str, text: str) -> None:
-        self._s2_answers[node_id] = text
+    def _on_blank_text_changed(self, node_id: str, blank_idx: int, text: str) -> None:
+        slot = next((s for s in self._s2_slots if s.node_id == node_id), None)
+        b_count = max(1, len(slot.cloze_blanks)) if slot else 1
+        arr = self._s2_blank_answers.setdefault(node_id, [""] * b_count)
+        while len(arr) < b_count:
+            arr.append("")
+        arr[blank_idx] = text
+
+        any_filled = any(x.strip() for x in arr)
+        filled_text = render_filled_sentence(slot, arr) if (slot and any_filled) else ""
+        self._s2_answers[node_id] = filled_text
+
+        edits = self._slot_blank_inputs.get(node_id, [])
+        if 0 <= blank_idx < len(edits):
+            self._apply_blank_status_style(edits[blank_idx], "")
+            edits[blank_idx].setToolTip(f"Ô trống [{blank_idx + 1}] — nhấn Enter để chuyển tiếp")
+
         if node_id in self.s2_ctrl.nodes:
-            slot = next((s for s in self._s2_slots if s.node_id == node_id), None)
-            cleaned = text.strip()
             self.s2_ctrl.nodes[node_id].title = (
-                cleaned if cleaned else (slot.path_label if slot else "______")
+                filled_text if filled_text else (slot.path_label if slot else "______")
             )
             self.s2_scene.rebuild()
+
+    def _on_slot_text_changed(self, node_id: str, text: str) -> None:
+        self._on_blank_text_changed(node_id, 0, text)
 
     def _focus_fill_slot(self, node_id: str) -> None:
         self.s2_ctrl.select_node(node_id)
@@ -1153,43 +1511,76 @@ class StructureRecallWidget(QWidget):
             self.s2_slots_scroll.ensureWidgetVisible(card)
         if edit is not None:
             edit.setFocus()
+            self._active_blank_edit = edit
+
+    def _apply_hint_level(self, slot: BranchFillSlot, level: int) -> None:
+        lbl = self._slot_hint_labels.get(slot.node_id)
+        if lbl is None:
+            return
+        self._slot_hint_levels[slot.node_id] = level
+        if level <= 0:
+            lbl.setVisible(False)
+            return
+
+        blanks = slot.cloze_blanks
+        if level == 1:
+            parts = [f"[{b.index + 1}] {b.first_letter_hint}" for b in blanks]
+            lbl.setText(f"💡 Mức 1 (Chữ cái đầu): {'  •  '.join(parts)}")
+        elif level == 2:
+            parts = [f"[{b.index + 1}] {b.medium_hint}" for b in blanks]
+            lbl.setText(f"💡 Mức 2 (Mở rộng): {'  •  '.join(parts)}")
+        else:
+            parts = [f"[{b.index + 1}] {b.answer}" for b in blanks]
+            extra = (
+                f"  |  Từ khóa: {', '.join(slot.keywords[:4])}"
+                if slot.keywords
+                else ""
+            )
+            lbl.setText(f"🔓 Mức 3 (Đáp án): {'  •  '.join(parts)}{extra}")
+        lbl.setVisible(True)
 
     def _toggle_single_hint(self, node_id: str) -> None:
         slot = next((s for s in self._s2_slots if s.node_id == node_id), None)
-        lbl = self._slot_hint_labels.get(node_id)
-        if slot is None or lbl is None:
+        if slot is None:
             return
-        if lbl.isVisible():
-            lbl.setVisible(False)
-            return
-        terms = slot.keywords or slot.blank_terms or [slot.expected_title]
-        lbl.setText(f"💡 Từ khóa gợi ý: {', '.join(terms[:6])}")
-        lbl.setVisible(True)
+        next_lvl = (self._slot_hint_levels.get(node_id, 0) + 1) % 4
+        self._apply_hint_level(slot, next_lvl)
 
     def _reveal_all_slot_hints(self) -> None:
+        if not self._s2_slots:
+            return
+        cur_max = max((self._slot_hint_levels.get(s.node_id, 0) for s in self._s2_slots), default=0)
+        next_lvl = (cur_max + 1) % 4
         for slot in self._s2_slots:
-            lbl = self._slot_hint_labels.get(slot.node_id)
-            if lbl is not None:
-                terms = slot.keywords or slot.blank_terms or [slot.expected_title]
-                lbl.setText(f"💡 Từ khóa gợi ý: {', '.join(terms[:6])}")
-                lbl.setVisible(True)
+            self._apply_hint_level(slot, next_lvl)
 
     def _clear_stage2_answers(self) -> None:
         self._s2_answers.clear()
+        self._s2_blank_answers.clear()
         self._s2_result = None
-        for edit in self._slot_inputs.values():
-            edit.blockSignals(True)
-            edit.clear()
-            edit.blockSignals(False)
+        for edits in self._slot_blank_inputs.values():
+            for edit in edits:
+                edit.blockSignals(True)
+                edit.clear()
+                self._apply_blank_status_style(edit, "")
+                edit.blockSignals(False)
         for lbl in self._slot_status_labels.values():
             lbl.setText("")
+        for slot in self._s2_slots:
+            self._apply_hint_level(slot, 0)
+        if self.s2_wordbank_card.isVisible():
+            self._rebuild_wordbank_pills()
         self._sync_stage2_canvas(fit_view=False)
         self.s2_score_lbl.setText(f"Đã xóa bài làm — {len(self._s2_slots)} nhánh sẵn sàng")
 
     def check_fill_offline(self) -> FillCheckResult | None:
         if self._agg is None or not self._s2_slots:
             return None
-        res = evaluate_fill_answers(self._s2_slots, self._s2_answers)
+        res = evaluate_fill_answers(
+            self._s2_slots,
+            self._s2_answers,
+            blank_answers=self._s2_blank_answers,
+        )
         self._s2_result = res
 
         for ev in res.evaluations:
@@ -1206,6 +1597,12 @@ class StructureRecallWidget(QWidget):
                 )
                 st_lbl.setText(badge)
 
+            edits = self._slot_blank_inputs.get(ev.node_id, [])
+            for br in ev.blank_results:
+                if 0 <= br.blank_index < len(edits):
+                    self._apply_blank_status_style(edits[br.blank_index], br.status)
+                    edits[br.blank_index].setToolTip(br.feedback)
+
         self._sync_stage2_canvas(fit_view=False)
         self.s2_score_lbl.setText(
             f"Điểm Offline: {res.overall_score:.0f}%  •  ✅ {res.correct_count}  |  🟡 {res.partial_count}  |  ❌ {res.wrong_count}"
@@ -1218,12 +1615,17 @@ class StructureRecallWidget(QWidget):
         if self._agg is None or not self._s2_slots:
             return ""
         if self._s2_result is None:
-            self._s2_result = evaluate_fill_answers(self._s2_slots, self._s2_answers)
+            self._s2_result = evaluate_fill_answers(
+                self._s2_slots,
+                self._s2_answers,
+                blank_answers=self._s2_blank_answers,
+            )
         return build_ai_review_prompt(
             self._agg.title,
             self._max_depth,
             self._s2_slots,
             self._s2_answers,
+            blank_answers=self._s2_blank_answers,
             offline_result=self._s2_result,
             structure_result=self._s1_result,
         )

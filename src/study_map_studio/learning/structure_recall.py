@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import permutations
 
@@ -31,6 +31,7 @@ _VI_STOPWORDS: frozenset[str] = frozenset(
         "tai",
         "tu",
         "den",
+        "toi",
         "qua",
         "do",
         "nho",
@@ -58,6 +59,19 @@ _VI_STOPWORDS: frozenset[str] = frozenset(
         "duoi",
         "giua",
         "bang",
+        "neu",
+        "thi",
+        "ma",
+        "vi",
+        "nen",
+        "giup",
+        "lam",
+        "tao",
+        "su",
+        "viec",
+        "nhieu",
+        "moi",
+        "tung",
         "co che",
         "qua trinh",
         "phan",
@@ -67,9 +81,97 @@ _VI_STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
+_VI_FUNCTION_WORDS: frozenset[str] = _VI_STOPWORDS | frozenset(
+    {
+        "qua",
+        "trinh",
+        "che",
+        "chinh",
+        "phu",
+        "muc",
+        "y",
+        "nhanh",
+        "chi",
+        "tiet",
+        "dac",
+        "diem",
+        "vai",
+        "tro",
+        "nguyen",
+        "tac",
+        "hien",
+        "tuong",
+        "hoat",
+        "dong",
+        "chuc",
+        "nang",
+        "khai",
+        "niem",
+        "dinh",
+        "nghia",
+    }
+)
+
 _GENERIC_BRANCH_RE = re.compile(r"^(?:nhanh|y|node|muc|branch)\s*[\d.\-_]*$", re.IGNORECASE)
-_LEADING_NUM_PREFIX_RE = re.compile(r"^(\s*(?:cau|bai|phan|chuong)?\s*\d+\s*[:.)\-]\s*)", re.IGNORECASE)
+_LEADING_NUM_PREFIX_RE = re.compile(
+    r"^(\s*(?:(?:cau|câu|bai|bài|phan|phần|chuong|chương|muc|mục)\s*\d+\s*[:.)\-]?|\d+(?:\.\d+)*\s*[:.)\-])\s*)",
+    re.IGNORECASE,
+)
 _WORD_RE = re.compile(r"[0-9A-Za-zÀ-ỹ]+")
+_NUM_TOKEN_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
+_FORMULA_RE = re.compile(
+    r"(?:"
+    r"[A-Za-zÀ-ỹ0-9.,]+\s*(?:[=<>≤≥≈±]|->|→|↔)\s*[A-Za-zÀ-ỹ0-9.,/\-+]+"
+    r"|\b[CTLS]\d+\s*[-–]\s*[CTLS]?\d+\b"
+    r"|\b\d+[,\.]\d+-[A-Za-z]{2,}\b"
+    r"|\b[A-Z][A-Za-z]{0,4}\d+(?:[A-Za-z0-9/+]*[+-]?)(?![A-Za-zÀ-ỹ0-9\-])"
+    r"|\b[A-Z]{2,5}(?:\d|[+-])+\b"
+    r")"
+)
+_UNIT_PATTERN = (
+    r"(?:%|mmHg|cmH2O|kPa|Pa|mm|cm|dm|km|µm|um|nm|mL|ml|dL|g|kg|mg|µg|ug|mol|mmol|mEq|"
+    r"Hz|kHz|MHz|mV|V|mA|A|W|J|cal|kcal|°C|K|lít|lit|lớp|lop|tầng|tang|lần|lan|"
+    r"giây|giay|phút|phut|giờ|gio|ngày|ngay|tuần|tuan|tháng|thang|năm|nam|nhánh|nhanh|ý|y)"
+)
+_NUMBER_UNIT_RE = re.compile(
+    rf"(?<![A-Za-zÀ-ỹ0-9])"
+    rf"[-+]?\d+(?:[.,]\d+)?"
+    rf"(?:\s*(?:-|–|đến|den|tới|toi)\s*[-+]?\d+(?:[.,]\d+)?)?"
+    rf"\s*{_UNIT_PATTERN}"
+    rf"(?![A-Za-zÀ-ỹ0-9])",
+    re.IGNORECASE,
+)
+_STANDALONE_PERCENT_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?\s*%")
+_CAP_ENTITY_RE = re.compile(
+    r"\b(?:[A-Z][a-zÀ-ỹ]{2,}(?:[-–][A-Z][a-zÀ-ỹ]{1,})*|[A-Z]{2,6})\b"
+)
+
+
+@dataclass(slots=True)
+class ClozeBlankItem:
+    index: int
+    answer: str
+    kind: str  # "keyword" | "formula" | "number_unit" | "entity" | "phrase" | "title"
+    placeholder: str
+    first_letter_hint: str
+    medium_hint: str
+
+
+@dataclass(slots=True)
+class ClozeSegment:
+    is_blank: bool
+    text: str = ""
+    blank_index: int = -1
+
+
+@dataclass(slots=True)
+class BlankCheckItem:
+    blank_index: int
+    expected_answer: str
+    user_answer: str
+    score_percent: float
+    status: str  # "correct" | "partial" | "wrong"
+    feedback: str
 
 
 @dataclass(slots=True)
@@ -106,6 +208,9 @@ class BranchFillSlot:
     keywords: list[str]
     sentence_template: str
     blank_terms: list[str]
+    cloze_segments: list[ClozeSegment] = field(default_factory=list)
+    cloze_blanks: list[ClozeBlankItem] = field(default_factory=list)
+    cloze_mode: str = "cloze_smart"
 
 
 @dataclass(slots=True)
@@ -121,6 +226,7 @@ class NodeFillEvaluation:
     missing_keywords: list[str]
     hint_text: str
     explanation: str
+    blank_results: list[BlankCheckItem] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -443,31 +549,243 @@ def evaluate_structure(
     )
 
 
-def build_sentence_template(
+def _mask_digits_in_text(token: str) -> str:
+    return re.sub(r"\d", "_", token)
+
+
+def make_first_letter_hint(answer: str) -> str:
+    """Create a progressive level-1 hint (first letters + word count, hiding exact numbers)."""
+    cleaned = answer.strip()
+    if not cleaned:
+        return "___"
+    words = cleaned.split()
+    if len(words) == 1:
+        tok = words[0]
+        if any(ch.isdigit() for ch in tok):
+            masked = _mask_digits_in_text(tok)
+            return f"{masked} (số/công thức)"
+        if len(tok) <= 2:
+            return f"{tok[0]}… ({len(tok)} ký tự)"
+        return f"{tok[0]}… ({len(tok)} ký tự)"
+
+    parts: list[str] = []
+    for w in words[:5]:
+        if any(ch.isdigit() for ch in w):
+            parts.append(_mask_digits_in_text(w))
+        elif w.isalnum() or any(ch.isalpha() for ch in w):
+            first_alpha = next((ch for ch in w if ch.isalpha()), w[0])
+            parts.append(f"{first_alpha}…")
+        else:
+            parts.append(w)
+    suffix = "…" if len(words) > 5 else ""
+    return f"{' '.join(parts)}{suffix} ({len(words)} từ)"
+
+
+def make_medium_hint(answer: str) -> str:
+    """Create a progressive level-2 hint revealing roughly 45%-55% of each word/unit."""
+    cleaned = answer.strip()
+    if not cleaned:
+        return "___"
+    words = cleaned.split()
+    out: list[str] = []
+    for w in words[:6]:
+        if len(w) <= 2:
+            out.append(w[0] + "_")
+        elif any(ch.isdigit() for ch in w):
+            # Reveal first char & trailing non-digit unit, mask inner digits
+            first_c = w[0]
+            tail_m = re.search(r"([%A-Za-zÀ-ỹ°]+)$", w)
+            unit = tail_m.group(1) if tail_m and not tail_m.group(1)[0].isdigit() else ""
+            out.append(f"{first_c}…{unit}")
+        else:
+            keep = max(1, (len(w) + 1) // 2)
+            out.append(f"{w[:keep]}…")
+    if len(words) > 6:
+        out.append("…")
+    return " ".join(out)
+
+
+def _canonicalize_num_token(raw: str) -> str:
+    s = raw.replace(",", ".").strip()
+    try:
+        val = float(s)
+        if val.is_integer():
+            return str(int(val))
+        return f"{val:g}"
+    except ValueError:
+        return s
+
+
+def _extract_numeric_tokens(text: str) -> list[str]:
+    return [_canonicalize_num_token(m.group(0)) for m in _NUM_TOKEN_RE.finditer(text)]
+
+
+def _numbers_incompatible(expected: str, actual: str) -> tuple[bool, list[str], list[str]]:
+    """Return (has_mismatch, expected_nums, actual_nums) guarding numbers/formulas."""
+    exp_nums = _extract_numeric_tokens(expected)
+    if not exp_nums:
+        return False, [], []
+    act_nums = _extract_numeric_tokens(actual)
+    if not act_nums:
+        return True, exp_nums, []
+    return exp_nums != act_nums, exp_nums, act_nums
+
+
+@dataclass(slots=True)
+class _CandidateSpan:
+    start: int
+    end: int
+    text: str
+    kind: str
+    priority: int
+
+
+def _spans_overlap(a_start: int, a_end: int, taken: list[tuple[int, int]]) -> bool:
+    return any(not (a_end <= t0 or a_start >= t1) for t0, t1 in taken)
+
+
+def _extract_smart_candidates(
+    text: str,
+    keywords: list[str],
+    *,
+    is_sentence_start: bool = True,
+) -> list[_CandidateSpan]:
+    """Identify semantically intact Cloze spans (keywords, formulas, numbers+units, entities, phrases)."""
+    candidates: list[_CandidateSpan] = []
+    taken: list[tuple[int, int]] = []
+
+    def try_add(start: int, end: int, kind: str, priority: int) -> None:
+        raw = text[start:end].strip(" ,.;:!?\"'()[]{}")
+        if not raw:
+            return
+        real_start = text.find(raw, start, end)
+        if real_start < 0:
+            return
+        real_end = real_start + len(raw)
+        if real_end <= real_start or _spans_overlap(real_start, real_end, taken):
+            return
+        taken.append((real_start, real_end))
+        candidates.append(_CandidateSpan(real_start, real_end, raw, kind, priority))
+
+    # Tier 1: Explicit keywords (longest first, word-boundary safe)
+    for kw in sorted({k.strip() for k in keywords if len(k.strip()) >= 2}, key=len, reverse=True):
+        pat = re.compile(
+            rf"(?<![0-9A-Za-zÀ-ỹ]){re.escape(kw)}(?![0-9A-Za-zÀ-ỹ])",
+            re.IGNORECASE,
+        )
+        m = pat.search(text)
+        if m:
+            try_add(m.start(), m.end(), "keyword", 100)
+
+    # Tier 2: Formulas, equations, anatomical/chemical symbols
+    for m in _FORMULA_RE.finditer(text):
+        try_add(m.start(), m.end(), "formula", 95)
+
+    # Tier 3: Numbers with units & percentages
+    for m in _NUMBER_UNIT_RE.finditer(text):
+        try_add(m.start(), m.end(), "number_unit", 90)
+    for m in _STANDALONE_PERCENT_RE.finditer(text):
+        try_add(m.start(), m.end(), "number_unit", 88)
+
+    # Tier 4: Proper nouns / acronyms / biomedical terms not solely lowercase stopword at pos 0
+    for m in _CAP_ENTITY_RE.finditer(text):
+        word_raw = m.group(0)
+        norm_w = normalize_vi_search(word_raw)
+        if norm_w in _VI_FUNCTION_WORDS:
+            continue
+        if is_sentence_start and m.start() == 0 and not word_raw.isupper() and len(word_raw) < 7:
+            continue
+        try_add(m.start(), m.end(), "entity", 78)
+
+    # Tier 5: Cohesive 2-3 word Vietnamese content phrases between delimiters / function words
+    tokens = list(_WORD_RE.finditer(text))
+    chunk: list[re.Match[str]] = []
+
+    def flush_chunk() -> None:
+        if not chunk:
+            return
+        # Break chunk into clean 2-3 word phrases without stranding a weak 1-syllable piece
+        n = len(chunk)
+        i = 0
+        while i < n:
+            rem = n - i
+            if rem == 1:
+                m0 = chunk[i]
+                if len(m0.group(0)) >= 4 and normalize_vi_search(m0.group(0)) not in _VI_FUNCTION_WORDS:
+                    # Slight boost near end of chunk/sentence
+                    prio = 62 if i > 0 else 56
+                    try_add(m0.start(), m0.end(), "phrase", prio)
+                i += 1
+            elif rem == 3:
+                try_add(chunk[i].start(), chunk[i + 2].end(), "phrase", 73)
+                i += 3
+            else:
+                prio = 73 if i + 2 >= n else 70
+                try_add(chunk[i].start(), chunk[i + 1].end(), "phrase", prio)
+                i += 2
+        chunk.clear()
+
+    prev_end = 0
+    for tok in tokens:
+        gap = text[prev_end : tok.start()]
+        if any(p in gap for p in (",", ";", ":", "-", "–", "(", ")", "/", "\n")):
+            flush_chunk()
+        norm_tok = normalize_vi_search(tok.group(0))
+        in_taken = _spans_overlap(tok.start(), tok.end(), taken)
+        if in_taken or len(tok.group(0)) < 2 or norm_tok in _VI_FUNCTION_WORDS:
+            flush_chunk()
+        else:
+            chunk.append(tok)
+        prev_end = tok.end()
+    flush_chunk()
+
+    return candidates
+
+
+def build_smart_cloze(
     title: str,
     summary: str = "",
     keywords: list[str] | None = None,
     *,
-    blank_mode: str = "cloze",
-) -> tuple[str, list[str]]:
-    """Build a Vietnamese sentence-template prompt ('mẫu câu') with ______ blanks."""
+    blank_mode: str = "cloze_smart",
+) -> tuple[str, list[ClozeSegment], list[ClozeBlankItem]]:
+    """Build structured phrase-aware Cloze segments and blank definitions for a Mindmap node."""
+    mode = "cloze_smart" if blank_mode in ("cloze", "") else blank_mode
     cleaned_title = title.strip()
     cleaned_summary = summary.strip()
     kw_list = [k.strip() for k in (keywords or []) if k.strip()]
 
-    if blank_mode == "blank":
-        terms = kw_list if kw_list else ([cleaned_title] if cleaned_title else [])
-        return "Tự nhớ và điền tên nhánh / nội dung trọng tâm...", terms
+    if mode == "blank":
+        answer = cleaned_title or (kw_list[0] if kw_list else "Nội dung nhánh")
+        b_item = ClozeBlankItem(
+            index=0,
+            answer=answer,
+            kind="title",
+            placeholder="Tự nhớ tên nhánh & ý chính...",
+            first_letter_hint=make_first_letter_hint(answer),
+            medium_hint=make_medium_hint(answer),
+        )
+        segs = [ClozeSegment(is_blank=True, text="", blank_index=0)]
+        return "Tự nhớ và điền tên nhánh / nội dung trọng tâm...", segs, [b_item]
 
+    has_distinct_summary = bool(
+        cleaned_summary
+        and normalize_vi_search(cleaned_summary) != normalize_vi_search(cleaned_title)
+    )
     source_sentence = (
-        f"{cleaned_title}: {cleaned_summary}"
-        if cleaned_summary and normalize_vi_search(cleaned_summary) != normalize_vi_search(cleaned_title)
-        else cleaned_title
+        f"{cleaned_title}: {cleaned_summary}" if has_distinct_summary else cleaned_title
     )
     if not source_sentence:
-        return "______", []
+        b_item = ClozeBlankItem(
+            index=0,
+            answer="",
+            kind="title",
+            placeholder="[1] ____",
+            first_letter_hint="___",
+            medium_hint="___",
+        )
+        return "______", [ClozeSegment(is_blank=True, blank_index=0)], [b_item]
 
-    # Preserve leading question/branch numbering like "1. " or "2) "
     prefix = ""
     body = source_sentence
     m_pre = _LEADING_NUM_PREFIX_RE.match(source_sentence)
@@ -475,69 +793,168 @@ def build_sentence_template(
         prefix = m_pre.group(1)
         body = source_sentence[len(prefix) :]
 
-    template_body = body
-    blanks: list[str] = []
+    chosen_spans: list[_CandidateSpan] = []
 
-    # Step 1: Mask explicit keywords (longest first)
-    for kw in sorted(kw_list, key=len, reverse=True):
-        if len(kw) < 2:
-            continue
-        pat = re.compile(re.escape(kw), re.IGNORECASE)
-        if pat.search(template_body):
-            template_body = pat.sub("______", template_body, count=1)
-            blanks.append(kw)
-        if len(blanks) >= 4:
-            break
+    if mode == "cloze_hard" and cleaned_title:
+        # Mask entire title (excluding leading numbering prefix) as Blank #1
+        title_body = cleaned_title[len(prefix) :] if prefix and cleaned_title.startswith(prefix) else cleaned_title
+        title_body = title_body.strip()
+        if title_body:
+            t_start = body.find(title_body)
+            if t_start >= 0:
+                chosen_spans.append(
+                    _CandidateSpan(t_start, t_start + len(title_body), title_body, "title", 110)
+                )
+        if has_distinct_summary:
+            colon_idx = body.find(": ")
+            sum_offset = (colon_idx + 2) if colon_idx >= 0 else 0
+            sum_text = body[sum_offset:]
+            sum_cands = _extract_smart_candidates(sum_text, kw_list, is_sentence_start=True)
+            sum_cands.sort(key=lambda c: (-c.priority, -len(c.text)))
+            for sc in sum_cands:
+                abs_s = sum_offset + sc.start
+                abs_e = sum_offset + sc.end
+                if not _spans_overlap(abs_s, abs_e, [(x.start, x.end) for x in chosen_spans]):
+                    chosen_spans.append(_CandidateSpan(abs_s, abs_e, sc.text, sc.kind, sc.priority))
+                if len(chosen_spans) >= 3:
+                    break
+    else:
+        all_words = _WORD_RE.findall(body)
+        if mode == "cloze_easy":
+            max_blanks = 2
+        else:
+            max_blanks = 3 if len(all_words) <= 13 else (4 if len(all_words) <= 26 else 5)
+        cands = _extract_smart_candidates(body, kw_list, is_sentence_start=True)
+        # Keep context ratio readable (never wipe out nearly all words if multiple choices exist)
+        max_masked_words = max(1, int(round(len(all_words) * (0.45 if mode == "cloze_easy" else 0.65))))
 
-    # Step 2: If fewer than 2 blanks (or none), mask key content words while keeping cue words
-    words = list(_WORD_RE.finditer(template_body))
-    if len(blanks) < 2 and words:
-        candidates = [
-            m
-            for m in words
-            if m.group(0) != "______"
-            and len(m.group(0)) >= 2
-            and normalize_vi_search(m.group(0)) not in _VI_STOPWORDS
-        ]
-        if not candidates:
-            candidates = [m for m in words if m.group(0) != "______"]
+        # Prefer covering title (at least 1 span) and summary (at least 1 span) when both exist
+        colon_idx = body.find(": ") if has_distinct_summary else -1
+        cands_sorted = sorted(cands, key=lambda c: (-c.priority, -len(c.text), c.start))
 
-        # Pick roughly 45%-55% of content words (at least 1, at most 4 additional)
-        target_new = max(1, min(4 - len(blanks), max(1, round(len(candidates) * 0.5))))
-        if candidates and target_new > 0:
-            # Spread picks evenly across the sentence so user sees natural sentence structure
-            step = max(1, len(candidates) // target_new)
-            chosen_matches: list[re.Match[str]] = []
-            # Prefer masking words near the middle/end while keeping first cue word if >= 3 words
-            start_idx = 1 if len(candidates) >= 3 else 0
-            idx = start_idx
-            while idx < len(candidates) and len(chosen_matches) < target_new:
-                chosen_matches.append(candidates[idx])
-                idx += step
-            if not chosen_matches:
-                chosen_matches.append(candidates[-1])
+        selected_taken: list[tuple[int, int]] = []
+        masked_words_count = 0
 
-            # Replace spans from right to left so offsets stay valid
-            for m in sorted(chosen_matches, key=lambda x: x.start(), reverse=True):
-                blanks.append(m.group(0))
-                template_body = template_body[: m.start()] + "______" + template_body[m.end() :]
+        def try_pick(sp: _CandidateSpan) -> bool:
+            nonlocal masked_words_count
+            if _spans_overlap(sp.start, sp.end, selected_taken):
+                return False
+            sp_words = max(1, len(_WORD_RE.findall(sp.text)))
+            if chosen_spans and (masked_words_count + sp_words > max_masked_words):
+                return False
+            selected_taken.append((sp.start, sp.end))
+            chosen_spans.append(sp)
+            masked_words_count += sp_words
+            return True
 
-    # Collapse adjacent blanks cleanly ("______ ______" -> "______")
-    template_body = re.sub(r"(?:______\s+){2,}", "______ ", template_body).strip()
-    if "______" not in template_body:
-        blanks.append(cleaned_title)
-        template_body = "______"
+        if colon_idx > 0:
+            title_cands = [c for c in cands_sorted if c.end <= colon_idx]
+            sum_cands = [c for c in cands_sorted if c.start >= colon_idx + 2]
+            if title_cands:
+                try_pick(title_cands[0])
+            if sum_cands and len(chosen_spans) < max_blanks:
+                try_pick(sum_cands[0])
 
-    # Deduplicate blanks preserving order
+        for cand in cands_sorted:
+            if len(chosen_spans) >= max_blanks:
+                break
+            try_pick(cand)
+
+    # Fallback: if nothing picked, mask title body after numbering prefix
+    if not chosen_spans:
+        fallback_txt = body.strip()
+        if fallback_txt:
+            chosen_spans.append(_CandidateSpan(0, len(body), fallback_txt, "title", 100))
+
+    # Order spans left-to-right for sequential segments and numbering
+    chosen_spans.sort(key=lambda s: s.start)
+
+    segments: list[ClozeSegment] = []
+    blanks: list[ClozeBlankItem] = []
+    template_parts: list[str] = []
+
+    if prefix:
+        segments.append(ClozeSegment(is_blank=False, text=prefix))
+        template_parts.append(prefix)
+
+    cursor = 0
+    for idx, sp in enumerate(chosen_spans):
+        if sp.start > cursor:
+            seg_txt = body[cursor : sp.start]
+            segments.append(ClozeSegment(is_blank=False, text=seg_txt))
+            template_parts.append(seg_txt)
+
+        first_h = make_first_letter_hint(sp.text)
+        med_h = make_medium_hint(sp.text)
+        if mode == "cloze_easy":
+            placeholder = f"[{idx + 1}] {first_h}"
+        else:
+            placeholder = f"[{idx + 1}] ____"
+
+        blanks.append(
+            ClozeBlankItem(
+                index=idx,
+                answer=sp.text,
+                kind=sp.kind,
+                placeholder=placeholder,
+                first_letter_hint=first_h,
+                medium_hint=med_h,
+            )
+        )
+        segments.append(ClozeSegment(is_blank=True, text="", blank_index=idx))
+        template_parts.append(f"[{idx + 1}] ______")
+        cursor = sp.end
+
+    if cursor < len(body):
+        tail_txt = body[cursor:]
+        segments.append(ClozeSegment(is_blank=False, text=tail_txt))
+        template_parts.append(tail_txt)
+
+    template_str = "".join(template_parts).strip()
+    return template_str, segments, blanks
+
+
+def render_filled_sentence(slot: BranchFillSlot, blank_answers: list[str] | None) -> str:
+    """Reconstruct the node sentence substituting filled blanks and '____' for empty ones."""
+    answers = blank_answers or []
+    if slot.cloze_mode == "blank" or not slot.cloze_segments:
+        raw = " ".join(a.strip() for a in answers if a.strip()).strip()
+        return raw if raw else slot.path_label
+
+    parts: list[str] = []
+    for seg in slot.cloze_segments:
+        if not seg.is_blank:
+            parts.append(seg.text)
+        else:
+            val = answers[seg.blank_index].strip() if 0 <= seg.blank_index < len(answers) else ""
+            parts.append(val if val else "____")
+    return "".join(parts).strip()
+
+
+def build_sentence_template(
+    title: str,
+    summary: str = "",
+    keywords: list[str] | None = None,
+    *,
+    blank_mode: str = "cloze_smart",
+) -> tuple[str, list[str]]:
+    """Build a Vietnamese smart Cloze sentence-template prompt ('mẫu câu') with blank terms."""
+    template_str, _segs, blanks = build_smart_cloze(
+        title, summary, keywords, blank_mode=blank_mode
+    )
+    if blank_mode == "blank":
+        kw_list = [k.strip() for k in (keywords or []) if k.strip()]
+        terms = kw_list if kw_list else ([title.strip()] if title.strip() else [])
+        return template_str, terms
+
     seen_b: set[str] = set()
     unique_blanks: list[str] = []
     for b in blanks:
-        nb = normalize_vi_search(b)
+        nb = normalize_vi_search(b.answer)
         if nb and nb not in seen_b:
             seen_b.add(nb)
-            unique_blanks.append(b)
-
-    return f"{prefix}{template_body}".strip(), unique_blanks
+            unique_blanks.append(b.answer)
+    return template_str, unique_blanks
 
 
 def build_fill_slots(
@@ -545,22 +962,27 @@ def build_fill_slots(
     root_id: str,
     max_depth: int = 0,
     *,
-    blank_mode: str = "cloze",
+    blank_mode: str = "cloze_smart",
 ) -> list[BranchFillSlot]:
     """Generate ordered Stage 2 fill-in-the-blank slots for all branches within max_depth."""
     sub_nodes, sub_children = extract_target_subtree(nodes, root_id, max_depth)
     if not sub_nodes:
         return []
 
+    norm_mode = "cloze_smart" if blank_mode in ("cloze", "") else blank_mode
     slots: list[BranchFillSlot] = []
 
     def walk(nid: str, depth: int, path_nums: list[int], parent_label: str) -> None:
         if depth > 0:
             nd = sub_nodes[nid]
             path_label = "Nhánh " + ".".join(str(x) for x in path_nums)
-            tpl, blank_terms = build_sentence_template(
-                nd.title, nd.summary, nd.keywords, blank_mode=blank_mode
+            tpl, segments, c_blanks = build_smart_cloze(
+                nd.title, nd.summary, nd.keywords, blank_mode=norm_mode
             )
+            if norm_mode == "blank":
+                blank_terms = list(nd.keywords) if nd.keywords else ([nd.title] if nd.title else [])
+            else:
+                blank_terms = [b.answer for b in c_blanks]
             slots.append(
                 BranchFillSlot(
                     node_id=nd.id,
@@ -574,6 +996,9 @@ def build_fill_slots(
                     keywords=list(nd.keywords),
                     sentence_template=tpl,
                     blank_terms=blank_terms,
+                    cloze_segments=segments,
+                    cloze_blanks=c_blanks,
+                    cloze_mode=norm_mode,
                 )
             )
             next_parent_hint = f"{path_label} ({nd.title[:28]})"
@@ -587,11 +1012,101 @@ def build_fill_slots(
     return slots
 
 
+def _grade_single_blank(blank: ClozeBlankItem, user_text: str) -> BlankCheckItem:
+    """Grade one individual Cloze blank with strict numeric guard + diacritic/typo tolerance."""
+    raw_u = user_text.strip()
+    if not raw_u:
+        return BlankCheckItem(
+            blank_index=blank.index,
+            expected_answer=blank.answer,
+            user_answer="",
+            score_percent=0.0,
+            status="wrong",
+            feedback="Chưa điền",
+        )
+
+    num_mismatch, exp_nums, act_nums = _numbers_incompatible(blank.answer, raw_u)
+    norm_exp = normalize_vi_search(blank.answer)
+    norm_u = normalize_vi_search(raw_u)
+
+    if num_mismatch:
+        if not act_nums:
+            return BlankCheckItem(
+                blank_index=blank.index,
+                expected_answer=blank.answer,
+                user_answer=raw_u,
+                score_percent=35.0,
+                status="partial",
+                feedback=f"Thiếu số liệu ({', '.join(exp_nums)}) — đáp án: {blank.answer}",
+            )
+        return BlankCheckItem(
+            blank_index=blank.index,
+            expected_answer=blank.answer,
+            user_answer=raw_u,
+            score_percent=15.0,
+            status="wrong",
+            feedback=f"Sai số liệu (bạn điền {', '.join(act_nums)}, cần {', '.join(exp_nums)}) — đáp án: {blank.answer}",
+        )
+
+    compact_exp = re.sub(r"[\s\-–]+", "", norm_exp)
+    compact_u = re.sub(r"[\s\-–]+", "", norm_u)
+
+    if norm_u == norm_exp or (compact_exp and compact_u == compact_exp):
+        return BlankCheckItem(
+            blank_index=blank.index,
+            expected_answer=blank.answer,
+            user_answer=raw_u,
+            score_percent=100.0,
+            status="correct",
+            feedback="Chính xác!",
+        )
+
+    exp_toks = set(_WORD_RE.findall(norm_exp))
+    u_toks = set(_WORD_RE.findall(norm_u))
+    exp_content = {w for w in exp_toks if w not in _VI_STOPWORDS} or exp_toks
+    u_content = {w for w in u_toks if w not in _VI_STOPWORDS} or u_toks
+
+    tok_recall = len(exp_content & u_content) / max(1, len(exp_content))
+    seq_sim = SequenceMatcher(None, norm_u, norm_exp).ratio()
+    best_sim = max(seq_sim, tok_recall * 0.92 + seq_sim * 0.08)
+
+    if seq_sim >= 0.80 or tok_recall >= 0.99:
+        score = round(min(96.0, max(82.0, best_sim * 100.0)), 1)
+        return BlankCheckItem(
+            blank_index=blank.index,
+            expected_answer=blank.answer,
+            user_answer=raw_u,
+            score_percent=score,
+            status="correct",
+            feedback=f"Đúng ý (gần khớp với '{blank.answer}')",
+        )
+    if best_sim >= 0.45 or tok_recall >= 0.50:
+        score = round(min(72.0, max(42.0, best_sim * 95.0)), 1)
+        return BlankCheckItem(
+            blank_index=blank.index,
+            expected_answer=blank.answer,
+            user_answer=raw_u,
+            score_percent=score,
+            status="partial",
+            feedback=f"Gần đúng — đáp án chuẩn: {blank.answer}",
+        )
+    return BlankCheckItem(
+        blank_index=blank.index,
+        expected_answer=blank.answer,
+        user_answer=raw_u,
+        score_percent=round(best_sim * 40.0, 1),
+        status="wrong",
+        feedback=f"Chưa khớp — đáp án: {blank.answer}",
+    )
+
+
 def evaluate_fill_answers(
     slots: list[BranchFillSlot],
     user_answers: dict[str, str],
+    *,
+    blank_answers: dict[str, list[str]] | None = None,
 ) -> FillCheckResult:
-    """Grade Stage 2 user branch answers offline with keyword coverage + fuzzy match."""
+    """Grade Stage 2 user branch answers offline (per-blank Cloze or whole-branch fallback)."""
     if not slots:
         return FillCheckResult(
             overall_score=0.0,
@@ -611,59 +1126,130 @@ def evaluate_fill_answers(
     takeaways: list[str] = []
 
     for slot in slots:
-        raw_ans = user_answers.get(slot.node_id, "").strip()
-        norm_ans = normalize_vi_search(raw_ans)
-        ref_full = f"{slot.expected_title} {slot.expected_summary}".strip()
+        slot_blanks_input = (blank_answers or {}).get(slot.node_id)
+        use_per_blank = (
+            slot_blanks_input is not None
+            and slot.cloze_mode != "blank"
+            and len(slot.cloze_blanks) >= 1
+        )
+
+        # Compatibility shortcut: if caller put the full expected_title into box 0 only
         norm_title = normalize_vi_search(slot.expected_title)
-        norm_ref = normalize_vi_search(ref_full)
-
-        # Target terms to recall: explicit keywords + masked blank terms
-        check_terms: list[str] = []
-        seen_t: set[str] = set()
-        for t in (*slot.keywords, *slot.blank_terms):
-            nt = normalize_vi_search(t)
-            if nt and nt not in seen_t and nt not in _VI_STOPWORDS:
-                seen_t.add(nt)
-                check_terms.append(t)
-        if not check_terms and slot.expected_title:
-            check_terms = [slot.expected_title]
-
-        if not norm_ans:
-            score = 0.0
-            matched_kw: list[str] = []
-            missing_kw = list(check_terms)
-        else:
-            matched_kw = []
-            missing_kw = []
-            ans_tokens = set(_WORD_RE.findall(norm_ans))
-            for term in check_terms:
-                nt = normalize_vi_search(term)
-                term_toks = set(_WORD_RE.findall(nt))
-                hit = (
-                    nt in norm_ans
-                    or (term_toks and term_toks.issubset(ans_tokens))
-                    or SequenceMatcher(None, nt, norm_ans).ratio() >= 0.78
+        title_body_norm = normalize_vi_search(
+            _LEADING_NUM_PREFIX_RE.sub("", slot.expected_title).strip()
+        )
+        non_empty_boxes = [x.strip() for x in (slot_blanks_input or []) if x.strip()]
+        whole_title_typed_in_box0 = (
+            use_per_blank
+            and len(non_empty_boxes) == 1
+            and slot_blanks_input is not None
+            and bool(slot_blanks_input[0].strip())
+            and (
+                (norm_title and norm_title in normalize_vi_search(slot_blanks_input[0]))
+                or (
+                    title_body_norm
+                    and len(slot.cloze_blanks) == 1
+                    and title_body_norm in normalize_vi_search(slot_blanks_input[0])
                 )
-                if hit:
-                    matched_kw.append(term)
-                else:
-                    missing_kw.append(term)
-
-            kw_ratio = len(matched_kw) / max(1, len(check_terms))
-            ref_tokens = {w for w in _WORD_RE.findall(norm_ref) if w not in _VI_STOPWORDS}
-            ans_content = {w for w in ans_tokens if w not in _VI_STOPWORDS}
-            tok_recall = (
-                len(ref_tokens & ans_content) / max(1, len(ref_tokens)) if ref_tokens else 0.0
             )
-            seq_title = SequenceMatcher(None, norm_ans, norm_title).ratio()
-            seq_full = SequenceMatcher(None, norm_ans, norm_ref).ratio()
-            best_text_sim = max(tok_recall, seq_title, seq_full)
+            and not slot.expected_summary
+        )
 
-            # Direct strong match on title or blanks gives high credit
-            if norm_title and (norm_title in norm_ans or seq_title >= 0.86):
-                score = round(max(85.0, (0.6 * kw_ratio + 0.4 * best_text_sim) * 100.0), 1)
+        blank_results: list[BlankCheckItem] = []
+
+        if use_per_blank and not whole_title_typed_in_box0:
+            assert slot_blanks_input is not None
+            for b in slot.cloze_blanks:
+                u_val = slot_blanks_input[b.index] if b.index < len(slot_blanks_input) else ""
+                blank_results.append(_grade_single_blank(b, u_val))
+
+            score = round(
+                sum(br.score_percent for br in blank_results) / max(1, len(blank_results)), 1
+            )
+            matched_kw = [br.expected_answer for br in blank_results if br.status == "correct"]
+            missing_kw = [br.expected_answer for br in blank_results if br.status != "correct"]
+            any_filled = any(x.strip() for x in slot_blanks_input)
+            raw_ans = render_filled_sentence(slot, slot_blanks_input) if any_filled else ""
+        else:
+            if whole_title_typed_in_box0 and slot_blanks_input is not None:
+                raw_ans = slot_blanks_input[0].strip()
             else:
-                score = round(min(100.0, (0.62 * kw_ratio + 0.38 * best_text_sim) * 100.0), 1)
+                raw_ans = user_answers.get(slot.node_id, "").strip()
+
+            norm_ans = normalize_vi_search(raw_ans)
+            title_no_num = _LEADING_NUM_PREFIX_RE.sub("", slot.expected_title).strip()
+            ref_full = f"{title_no_num} {slot.expected_summary}".strip()
+            norm_ref = normalize_vi_search(ref_full)
+
+            check_terms: list[str] = []
+            seen_t: set[str] = set()
+            for t in (*slot.keywords, *slot.blank_terms):
+                nt = normalize_vi_search(t)
+                if nt and nt not in seen_t and nt not in _VI_STOPWORDS:
+                    seen_t.add(nt)
+                    check_terms.append(t)
+            if not check_terms and slot.expected_title:
+                check_terms = [slot.expected_title]
+
+            if not norm_ans:
+                score = 0.0
+                matched_kw = []
+                missing_kw = list(check_terms)
+            else:
+                matched_kw = []
+                missing_kw = []
+                ans_tokens = set(_WORD_RE.findall(norm_ans))
+                for term in check_terms:
+                    term_mismatch, _en, _an = _numbers_incompatible(term, raw_ans)
+                    if term_mismatch:
+                        missing_kw.append(term)
+                        continue
+                    nt = normalize_vi_search(term)
+                    term_toks = set(_WORD_RE.findall(nt))
+                    hit = (
+                        nt in norm_ans
+                        or (term_toks and term_toks.issubset(ans_tokens))
+                        or SequenceMatcher(None, nt, norm_ans).ratio() >= 0.78
+                    )
+                    if hit:
+                        matched_kw.append(term)
+                    else:
+                        missing_kw.append(term)
+
+                kw_ratio = len(matched_kw) / max(1, len(check_terms))
+                ref_tokens = {w for w in _WORD_RE.findall(norm_ref) if w not in _VI_STOPWORDS}
+                ans_content = {w for w in ans_tokens if w not in _VI_STOPWORDS}
+                tok_recall = (
+                    len(ref_tokens & ans_content) / max(1, len(ref_tokens)) if ref_tokens else 0.0
+                )
+                seq_title = SequenceMatcher(None, norm_ans, norm_title).ratio()
+                seq_full = SequenceMatcher(None, norm_ans, norm_ref).ratio()
+                best_text_sim = max(tok_recall, seq_title, seq_full)
+
+                title_num_mismatch, exp_nums, act_nums = _numbers_incompatible(ref_full, raw_ans)
+                if title_num_mismatch and act_nums and not set(act_nums).issubset(set(exp_nums)):
+                    score = round(min(28.0, (0.5 * kw_ratio + 0.5 * best_text_sim) * 45.0), 1)
+                elif (norm_title and (norm_title in norm_ans or seq_title >= 0.86)) or (
+                    title_body_norm and title_body_norm in norm_ans
+                ):
+                    score = round(max(85.0, (0.6 * kw_ratio + 0.4 * best_text_sim) * 100.0), 1)
+                else:
+                    score = round(min(100.0, (0.62 * kw_ratio + 0.38 * best_text_sim) * 100.0), 1)
+
+            if slot.cloze_blanks:
+                # Mirror overall slot score onto single/virtual blank item(s) for UI coloring
+                for b in slot.cloze_blanks:
+                    b_st = "correct" if score >= 75.0 else ("partial" if score >= 35.0 else "wrong")
+                    blank_results.append(
+                        BlankCheckItem(
+                            blank_index=b.index,
+                            expected_answer=b.answer,
+                            user_answer=raw_ans,
+                            score_percent=score,
+                            status=b_st,
+                            feedback="Chính xác!" if b_st == "correct" else f"Đáp án: {b.answer}",
+                        )
+                    )
 
         if score >= 75.0:
             status = "correct"
@@ -677,16 +1263,16 @@ def evaluate_fill_answers(
 
         total_score += score
         hint_text = (
-            f"Từ khóa trọng tâm: {', '.join(missing_kw[:5])}"
+            f"Cần bổ sung: {', '.join(missing_kw[:5])}"
             if missing_kw
-            else "Bạn đã nắm đủ các từ khóa chính của nhánh này!"
+            else "Bạn đã điền đầy đủ các ý trọng tâm của nhánh này!"
         )
         explanation = slot.expected_detail or slot.expected_summary or slot.expected_title
         if status != "correct":
             takeaways.append(
                 f"{slot.path_label} — **{slot.expected_title}**: "
                 + (
-                    f"nhớ từ khóa {', '.join(missing_kw[:4])}"
+                    f"cần nhớ {', '.join(missing_kw[:4])}"
                     if missing_kw
                     else slot.expected_summary[:120]
                 )
@@ -705,6 +1291,7 @@ def evaluate_fill_answers(
                 missing_keywords=missing_kw,
                 hint_text=hint_text,
                 explanation=explanation,
+                blank_results=blank_results,
             )
         )
 
@@ -746,8 +1333,20 @@ def format_offline_report_markdown(
         ans_disp = ev.user_answer if ev.user_answer else "_(Chưa điền)_"
         lines.append(f"#### {badge} {ev.path_label} — {ev.score_percent:.0f}%")
         lines.append(f"- **Bạn điền:** {ans_disp}")
-        lines.append(f"- **Đáp án chuẩn:** **{ev.expected_title}**" + (f" — {ev.expected_summary}" if ev.expected_summary else ""))
-        if ev.missing_keywords:
+        lines.append(
+            f"- **Đáp án chuẩn:** **{ev.expected_title}**"
+            + (f" — {ev.expected_summary}" if ev.expected_summary else "")
+        )
+        if len(ev.blank_results) > 1 or (
+            len(ev.blank_results) == 1 and ev.blank_results[0].status != "correct"
+        ):
+            blank_notes = []
+            for br in ev.blank_results:
+                b_ico = "✅" if br.status == "correct" else ("🟡" if br.status == "partial" else "❌")
+                u_s = br.user_answer or "trống"
+                blank_notes.append(f"[{br.blank_index + 1}] {b_ico} `{u_s}` ({br.feedback})")
+            lines.append(f"- **Từng ô trống:** {'  •  '.join(blank_notes)}")
+        elif ev.missing_keywords:
             lines.append(f"- **Từ khóa còn thiếu:** `{', '.join(ev.missing_keywords[:6])}`")
         if ev.explanation and ev.explanation != ev.expected_title and ev.explanation != ev.expected_summary:
             lines.append(f"- **Giải thích:** {ev.explanation}")
@@ -762,6 +1361,7 @@ def build_ai_review_prompt(
     slots: list[BranchFillSlot],
     user_answers: dict[str, str],
     *,
+    blank_answers: dict[str, list[str]] | None = None,
     offline_result: FillCheckResult | None = None,
     structure_result: StructureCheckResult | None = None,
 ) -> str:
@@ -786,10 +1386,21 @@ def build_ai_review_prompt(
     lines.append("")
     lines.append("BÀI LÀM BƯỚC 2 (ĐIỀN TỪ / NỘI DUNG VÀO CÁC NHÁNH) SO VỚI ĐÁP ÁN CHUẨN:")
     for slot in slots:
-        ans = user_answers.get(slot.node_id, "").strip() or "(Bỏ trống)"
+        b_list = (blank_answers or {}).get(slot.node_id)
+        if b_list and slot.cloze_mode != "blank":
+            any_b = any(x.strip() for x in b_list)
+            ans = render_filled_sentence(slot, b_list) if any_b else "(Bỏ trống)"
+        else:
+            ans = user_answers.get(slot.node_id, "").strip() or "(Bỏ trống)"
         lines.append(f"\n[{slot.path_label}] (Cấp {slot.depth}, thuộc: {slot.parent_title_hint})")
         lines.append(f"- Mẫu câu gợi ý: {slot.sentence_template}")
         lines.append(f"- Người học điền: {ans}")
+        if b_list and len(slot.cloze_blanks) > 1:
+            pairs = [
+                f"[{b.index + 1}] bạn điền: '{b_list[b.index].strip() if b.index < len(b_list) else ''}' / chuẩn: '{b.answer}'"
+                for b in slot.cloze_blanks
+            ]
+            lines.append(f"- Chi tiết ô trống: {' | '.join(pairs)}")
         lines.append(f"- Đáp án chuẩn: {slot.expected_title}")
         if slot.expected_summary:
             lines.append(f"- Tóm tắt chuẩn: {slot.expected_summary}")

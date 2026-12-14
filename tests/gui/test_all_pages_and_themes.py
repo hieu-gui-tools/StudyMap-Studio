@@ -274,19 +274,52 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert c1_sub is not None
     assert rp.s1_scene.node_items[c1_sub].show_quick_add is False
 
-    # Stage 2: switch to Cloze Fill, test depth 2 & All, fill first slot, grade offline & build AI prompt
+    # Stage 2: Smart multi-blank Cloze, modes, Word Bank, progressive 3-level hints & offline grading
     rp.set_stage(1)
     rp.set_depth_level(2)
     qtbot.wait(20)
     assert len(rp._s2_slots) > 3
     first_slot = rp._s2_slots[0]
-    rp._slot_inputs[first_slot.node_id].setText(first_slot.expected_title)
+    first_edits = rp._slot_blank_inputs[first_slot.node_id]
+    assert first_edits
+    assert rp._slot_inputs[first_slot.node_id] is first_edits[0]
+    for b_idx, ed in enumerate(first_edits):
+        ed.setText(first_slot.cloze_blanks[b_idx].answer)
     s2_res = rp.check_fill_offline()
     assert s2_res is not None
     assert s2_res.correct_count >= 1
+    assert first_slot.expected_title[:6].lower() in rp.s2_ctrl.nodes[first_slot.node_id].title.lower()
+
+    # 3-level progressive hint cycling on slot 2
+    second_slot = rp._s2_slots[1]
+    rp._toggle_single_hint(second_slot.node_id)
+    assert "Mức 1" in rp._slot_hint_labels[second_slot.node_id].text()
+    rp._toggle_single_hint(second_slot.node_id)
+    assert "Mức 2" in rp._slot_hint_labels[second_slot.node_id].text()
+    rp._toggle_single_hint(second_slot.node_id)
+    assert "Mức 3" in rp._slot_hint_labels[second_slot.node_id].text()
+    rp._toggle_single_hint(second_slot.node_id)
+    assert not rp._slot_hint_labels[second_slot.node_id].isVisible()
+
+    # Word Bank toggle + pill insertion
+    rp.s2_wordbank_btn.setChecked(True)
+    qtbot.wait(10)
+    assert rp.s2_wordbank_card.isVisible()
+    assert rp._s2_wordbank_layout.count() >= 1
+
     ai_prompt = rp.copy_ai_review_prompt()
     assert first_slot.expected_title in ai_prompt
     assert "Cấp 2" in ai_prompt
+
+    # Mode switching (easy / hard / blank / smart)
+    idx_hard = rp.s2_mode_combo.findData("cloze_hard")
+    assert idx_hard >= 0
+    rp.s2_mode_combo.setCurrentIndex(idx_hard)
+    qtbot.wait(10)
+    assert rp._s2_slots[0].cloze_mode == "cloze_hard"
+    rp.s2_mode_combo.setCurrentIndex(0)
+    qtbot.wait(10)
+
     rp.set_depth_level(0)  # All levels
     assert len(rp._s2_slots) >= len(app_ctx.mindmap_service.load_mindmap(mm_id).nodes) - 1
 
