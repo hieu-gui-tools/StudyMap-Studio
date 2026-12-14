@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTextBrowser,
@@ -155,7 +156,10 @@ class StructureRecallWidget(QWidget):
 
         self.mm_title_lbl = QLabel("Chưa chọn Mindmap")
         self.mm_title_lbl.setStyleSheet("font-weight: 700;")
-        self.mm_title_lbl.setMinimumWidth(140)
+        self.mm_title_lbl.setMinimumWidth(80)
+        self.mm_title_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         t_lay.addWidget(self.mm_title_lbl, 1)
 
         self.next_btn = QPushButton("▶")
@@ -164,12 +168,14 @@ class StructureRecallWidget(QWidget):
         self.next_btn.clicked.connect(self.next_requested.emit)
         t_lay.addWidget(self.next_btn)
 
-        t_lay.addWidget(QLabel("Cấp độ:"))
+        t_lay.addWidget(QLabel("Cấp:"))
         self._depth_group = QButtonGroup(self)
         self._depth_group.setExclusive(True)
         self.depth_buttons: dict[int, QPushButton] = {}
-        for d_val, d_lbl in ((1, "Cấp 1"), (2, "Cấp 2"), (3, "Cấp 3"), (0, "Tất cả")):
+        for d_val, d_lbl in ((1, "1"), (2, "2"), (3, "3"), (0, "All")):
             btn = QPushButton(d_lbl)
+            btn.setProperty("compactIcon", True)
+            btn.setFixedHeight(30)
             btn.setCheckable(True)
             btn.setChecked(d_val == self._max_depth)
             btn.setToolTip(f"Luyện tập theo phạm vi {depth_level_label(d_val)}")
@@ -189,28 +195,41 @@ class StructureRecallWidget(QWidget):
         self.stage1_btn.setCheckable(True)
         self.stage1_btn.setChecked(True)
         self.stage1_btn.setToolTip("Bước 1: Nhớ và dựng lại cấu trúc phân nhánh của câu hỏi")
-        self.stage1_btn.clicked.connect(lambda: self.set_stage(0))
+        self.stage1_btn.clicked.connect(lambda _c=False: self.set_stage(0))
         self.stage2_btn = QPushButton("2. Điền mẫu câu")
         self.stage2_btn.setCheckable(True)
         self.stage2_btn.setToolTip("Bước 2: Điền từ vào mẫu câu các nhánh và kiểm tra cùng AI")
-        self.stage2_btn.clicked.connect(lambda: self.set_stage(1))
+        self.stage2_btn.clicked.connect(lambda _c=False: self.set_stage(1))
         self._stage_group.addButton(self.stage1_btn)
         self._stage_group.addButton(self.stage2_btn)
         t_lay.addWidget(self.stage1_btn)
         t_lay.addWidget(self.stage2_btn)
 
+        self.toggle_side_btn = QPushButton("◨ Bảng KQ")
+        self.toggle_side_btn.setCheckable(True)
+        self.toggle_side_btn.setChecked(True)
+        self.toggle_side_btn.setToolTip("Hiện / ẩn bảng kiểm tra & giải thích bên phải")
+        self.toggle_side_btn.clicked.connect(
+            lambda checked: self.set_side_panel_visible(bool(checked))
+        )
+        t_lay.addWidget(self.toggle_side_btn)
+
         self.toggle_filter_btn = QPushButton("🔎 Lọc")
         self.toggle_filter_btn.setCheckable(True)
         self.toggle_filter_btn.setChecked(True)
         self.toggle_filter_btn.setToolTip("Hiện / ẩn thanh lọc Môn học, Chủ đề và Bộ đề cương")
-        self.toggle_filter_btn.clicked.connect(self.toggle_filter_requested.emit)
+        self.toggle_filter_btn.clicked.connect(
+            lambda checked: self.toggle_filter_requested.emit(bool(checked))
+        )
         t_lay.addWidget(self.toggle_filter_btn)
 
         self.expand_area_btn = QPushButton("⛶ Mở rộng")
         self.expand_area_btn.setCheckable(True)
         self.expand_area_btn.setChecked(False)
-        self.expand_area_btn.setToolTip("Mở rộng vùng học tập (F11)")
-        self.expand_area_btn.clicked.connect(self.expand_area_requested.emit)
+        self.expand_area_btn.setToolTip("Mở rộng vùng học tập: ẩn tiêu đề, bộ lọc và thanh tab phía trên (F11)")
+        self.expand_area_btn.clicked.connect(
+            lambda checked: self.expand_area_requested.emit(bool(checked))
+        )
         t_lay.addWidget(self.expand_area_btn)
         outer.addWidget(top_card)
 
@@ -335,6 +354,7 @@ class StructureRecallWidget(QWidget):
 
         # Stage 1 Right Feedback & Hint Card
         right = QFrame()
+        self.s1_right_card = right
         right.setObjectName("SectionCard")
         right.setMinimumWidth(290)
         right.setMaximumWidth(420)
@@ -452,6 +472,7 @@ class StructureRecallWidget(QWidget):
 
         # Right column: Grading & AI Tutor Feedback
         ai_card = QFrame()
+        self.s2_right_card = ai_card
         ai_card.setObjectName("SectionCard")
         ai_card.setMinimumWidth(320)
         ai_lay = QVBoxLayout(ai_card)
@@ -573,6 +594,32 @@ class StructureRecallWidget(QWidget):
                 QTimer.singleShot(25, self.s1_canvas.fit_to_screen)
             else:
                 QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
+
+    def set_expanded_mode(self, expanded: bool) -> None:
+        if expanded:
+            self._outer_layout.setContentsMargins(4, 4, 4, 4)
+            self._outer_layout.setSpacing(4)
+        else:
+            self._outer_layout.setContentsMargins(10, 10, 10, 10)
+            self._outer_layout.setSpacing(8)
+        QTimer.singleShot(25, self.fit_active_canvas)
+
+    def set_side_panel_visible(self, visible: bool) -> None:
+        show = bool(visible)
+        self.s1_right_card.setVisible(show)
+        self.s2_right_card.setVisible(show)
+        self.toggle_side_btn.blockSignals(True)
+        self.toggle_side_btn.setChecked(show)
+        self.toggle_side_btn.blockSignals(False)
+        QTimer.singleShot(25, self.fit_active_canvas)
+
+    def fit_active_canvas(self) -> None:
+        if self._agg is None:
+            return
+        if self._stage_index == 0:
+            self.s1_canvas.fit_to_screen()
+        else:
+            self.s2_canvas.fit_to_screen()
 
     def refresh_theme(self) -> None:
         is_dark = normalize_theme_name(self._ctx.config.get("theme", "light")) == "dark"

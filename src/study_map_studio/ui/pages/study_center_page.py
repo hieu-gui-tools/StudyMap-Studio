@@ -453,6 +453,7 @@ class StudyCenterPage(QWidget):
             btn.blockSignals(False)
 
         self._sync_filter_button_badge()
+        self.recall_practice.set_expanded_mode(self._area_expanded)
         if self.controller.mindmap_id:
             QTimer.singleShot(25, self.canvas.fit_to_screen)
 

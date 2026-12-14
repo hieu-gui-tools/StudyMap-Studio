@@ -289,6 +289,31 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert "Cấp 2" in ai_prompt
     rp.set_depth_level(0)  # All levels
     assert len(rp._s2_slots) >= len(app_ctx.mindmap_service.load_mindmap(mm_id).nodes) - 1
+
+    # Verify clicking real Expand, Filter, and Side-Panel buttons on Tab 2 works cleanly
+    rp.expand_area_btn.click()
+    qtbot.wait(20)
+    assert win.study_center_page.header.isVisible() is False
+    assert win.study_center_page.filter_bar.isVisible() is False
+    assert win.study_center_page.tabs.tabBar().isVisible() is False
+    assert "Thu gọn" in rp.expand_area_btn.text()
+    rp.expand_area_btn.click()
+    qtbot.wait(20)
+    assert win.study_center_page.header.isVisible() is True
+    assert win.study_center_page.tabs.tabBar().isVisible() is True
+
+    rp.toggle_filter_btn.click()
+    assert win.study_center_page.filter_bar.isVisible() is False
+    rp.toggle_filter_btn.click()
+    assert win.study_center_page.filter_bar.isVisible() is True
+
+    rp.toggle_side_btn.click()
+    assert rp.s1_right_card.isHidden() is True
+    assert rp.s2_right_card.isVisible() is False
+    rp.toggle_side_btn.click()
+    assert rp.s1_right_card.isHidden() is False
+    assert rp.s2_right_card.isVisible() is True
+
     win.apply_theme("dark", persist=False)
     win.apply_theme("light", persist=False)
 
