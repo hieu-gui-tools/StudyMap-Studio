@@ -163,21 +163,25 @@ class MindmapCanvasView(QGraphicsView):
         )
 
     def apply_zoom(self, factor_target: float) -> None:
-        clamped = max(self.MIN_ZOOM, min(self.MAX_ZOOM, factor_target))
-        if abs(clamped - self._zoom) < 1e-4:
+        clamped = max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(factor_target)))
+        actual_scale = max(1e-4, float(self.transform().m11()))
+        if abs(clamped - actual_scale) < 1e-4:
+            self._zoom = actual_scale
             return
-        scale_ratio = clamped / self._zoom
+        scale_ratio = clamped / actual_scale
         self.scale(scale_ratio, scale_ratio)
-        self._zoom = clamped
+        self._zoom = float(self.transform().m11())
         self.mindmap_scene.controller.view_state.zoom_level = round(self._zoom, 3)
         self.zoom_changed.emit(self._zoom)
         self.minimap.update()
 
     def zoom_in(self) -> None:
-        self.apply_zoom(self._zoom * 1.15)
+        actual = max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(self.transform().m11())))
+        self.apply_zoom(actual * 1.22)
 
     def zoom_out(self) -> None:
-        self.apply_zoom(self._zoom / 1.15)
+        actual = max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(self.transform().m11())))
+        self.apply_zoom(actual / 1.22)
 
     def reset_view(self) -> None:
         self.resetTransform()
@@ -185,6 +189,7 @@ class MindmapCanvasView(QGraphicsView):
         self.mindmap_scene.controller.view_state.zoom_level = 1.0
         self.zoom_changed.emit(1.0)
         self.center_root()
+        self.minimap.update()
 
     def center_root(self) -> None:
         root_id = self.mindmap_scene.controller.root_id
@@ -204,24 +209,35 @@ class MindmapCanvasView(QGraphicsView):
         layout = self.mindmap_scene.last_layout
         if layout is None or not layout.boxes:
             return
+        vp = self.viewport()
+        if vp is None or vp.width() < 40 or vp.height() < 40:
+            return
         min_x, min_y, max_x, max_y = layout.bounds
         content_rect = QRectF(min_x, min_y, max(120.0, max_x - min_x), max(80.0, max_y - min_y))
         padded = content_rect.adjusted(-48, -48, 48, 48)
         self.fitInView(padded, Qt.AspectRatioMode.KeepAspectRatio)
-        current_scale = self.transform().m11()
-        if current_scale > 1.25:
-            self.apply_zoom(1.0)
+        current_scale = float(self.transform().m11())
+        if current_scale > 1.15:
+            self.resetTransform()
+            self._zoom = 1.0
+            self.centerOn(padded.center())
+        elif current_scale < self.MIN_ZOOM:
+            self.apply_zoom(self.MIN_ZOOM)
+            self.centerOn(padded.center())
         else:
-            self._zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, current_scale))
-            self.mindmap_scene.controller.view_state.zoom_level = round(self._zoom, 3)
-            self.zoom_changed.emit(self._zoom)
+            self._zoom = current_scale
+        self.mindmap_scene.controller.view_state.zoom_level = round(self._zoom, 3)
+        self.zoom_changed.emit(self._zoom)
         self.minimap.update()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        delta = event.angleDelta().y()
+        angle_y = event.angleDelta().y()
+        pixel_y = event.pixelDelta().y()
+        delta = angle_y if angle_y != 0 else pixel_y
         if delta != 0:
-            step = 1.14 if delta > 0 else (1.0 / 1.14)
-            self.apply_zoom(self._zoom * step)
+            steps = max(-2.5, min(2.5, delta / 120.0))
+            actual = max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(self.transform().m11())))
+            self.apply_zoom(actual * (1.15**steps))
             event.accept()
             return
         super().wheelEvent(event)
@@ -310,6 +326,14 @@ class MindmapCanvasView(QGraphicsView):
             return
         elif ctrl and key == Qt.Key.Key_S:
             self.action_requested.emit("save")
+            event.accept()
+            return
+        elif ctrl and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.zoom_in()
+            event.accept()
+            return
+        elif ctrl and key == Qt.Key.Key_Minus:
+            self.zoom_out()
             event.accept()
             return
         elif ctrl and key == Qt.Key.Key_0:

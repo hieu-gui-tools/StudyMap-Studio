@@ -290,6 +290,34 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     rp.set_depth_level(0)  # All levels
     assert len(rp._s2_slots) >= len(app_ctx.mindmap_service.load_mindmap(mm_id).nodes) - 1
 
+    # Verify Mindmap Zoom In / Out / Reset / Fit controls in both Stage 1 & Stage 2 stay synced
+    rp.set_stage(0)
+    qtbot.wait(30)
+    rp.s1_fit_btn.click()
+    assert abs(rp.s1_canvas.zoom_level - rp.s1_canvas.transform().m11()) < 0.02
+    assert rp.s1_canvas.zoom_level <= 1.15
+    rp.s1_zoom_in_btn.click()
+    z_in = rp.s1_canvas.zoom_level
+    assert z_in > 1.05
+    assert abs(z_in - rp.s1_canvas.transform().m11()) < 0.02
+    rp.s1_zoom_out_btn.click()
+    assert rp.s1_canvas.zoom_level < z_in
+    rp.s1_reset_zoom_btn.click()
+    assert rp.s1_zoom_lbl.text() == "100%"
+
+    rp.set_stage(1)
+    qtbot.wait(30)
+    z2_before = rp.s2_canvas.zoom_level
+    rp.s2_zoom_in_btn.click()
+    z2_in = rp.s2_canvas.zoom_level
+    assert z2_in > z2_before
+    assert abs(z2_in - rp.s2_canvas.transform().m11()) < 0.02
+    rp.s2_zoom_out_btn.click()
+    assert rp.s2_canvas.zoom_level < z2_in
+    rp.s2_reset_zoom_btn.click()
+    assert rp.s2_zoom_lbl.text() == "100%"
+    assert abs(rp.s2_canvas.transform().m11() - 1.0) < 0.02
+
     # Verify clicking real Expand, Filter, and Side-Panel buttons on Tab 2 works cleanly
     rp.expand_area_btn.click()
     qtbot.wait(20)

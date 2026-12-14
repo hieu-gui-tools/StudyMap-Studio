@@ -77,6 +77,7 @@ class StudyCenterPage(QWidget):
         outer.addWidget(self.filter_bar)
 
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         outer.addWidget(self.tabs, 1)
 
         # --- Tab 1: Interactive Mindmap Study Mode ---
@@ -489,6 +490,12 @@ class StudyCenterPage(QWidget):
         self.toggle_filter_btn.setText(label)
         self.nb_toggle_filter_btn.setText(label)
         self.recall_practice.toggle_filter_btn.setText(label)
+
+    def _on_tab_changed(self, idx: int) -> None:
+        if idx == 0 and self.controller.mindmap_id:
+            QTimer.singleShot(25, self.canvas.fit_to_screen)
+        elif idx == 1:
+            QTimer.singleShot(25, self.recall_practice.fit_active_canvas)
 
     def refresh_theme(self) -> None:
         self.recall_practice.refresh_theme()

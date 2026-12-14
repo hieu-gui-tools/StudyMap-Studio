@@ -285,8 +285,27 @@ class StructureRecallWidget(QWidget):
         self.s1_fit_btn = QPushButton("⛶")
         self.s1_fit_btn.setProperty("compactIcon", True)
         self.s1_fit_btn.setFixedHeight(30)
-        self.s1_fit_btn.setToolTip("Căn vừa màn hình")
+        self.s1_fit_btn.setToolTip("Căn vừa màn hình (Ctrl+0)")
         self.s1_fit_btn.clicked.connect(lambda: self.s1_canvas.fit_to_screen())
+
+        self.s1_zoom_out_btn = QPushButton("－")
+        self.s1_zoom_out_btn.setProperty("compactIcon", True)
+        self.s1_zoom_out_btn.setFixedHeight(30)
+        self.s1_zoom_out_btn.setToolTip("Thu nhỏ sơ đồ (Ctrl+-)")
+
+        self.s1_zoom_lbl = QLabel("100%")
+        self.s1_zoom_lbl.setMinimumWidth(40)
+        self.s1_zoom_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.s1_zoom_in_btn = QPushButton("＋")
+        self.s1_zoom_in_btn.setProperty("compactIcon", True)
+        self.s1_zoom_in_btn.setFixedHeight(30)
+        self.s1_zoom_in_btn.setToolTip("Phóng to sơ đồ (Ctrl++)")
+
+        self.s1_reset_zoom_btn = QPushButton("1:1")
+        self.s1_reset_zoom_btn.setProperty("compactIcon", True)
+        self.s1_reset_zoom_btn.setFixedHeight(30)
+        self.s1_reset_zoom_btn.setToolTip("Đặt lại tỉ lệ 100%")
 
         self.s1_label_edit = QLineEdit()
         self.s1_label_edit.setPlaceholderText(
@@ -310,6 +329,10 @@ class StructureRecallWidget(QWidget):
             self.s1_del_btn,
             self.s1_reset_btn,
             self.s1_fit_btn,
+            self.s1_zoom_out_btn,
+            self.s1_zoom_lbl,
+            self.s1_zoom_in_btn,
+            self.s1_reset_zoom_btn,
         ):
             b_lay.addWidget(w)
         b_lay.addWidget(self.s1_label_edit, 1)
@@ -326,6 +349,12 @@ class StructureRecallWidget(QWidget):
         self.s1_scene.quick_add_max_depth = self._max_depth
         self.s1_canvas = MindmapCanvasView(self.s1_scene, self)
         self.s1_canvas.action_requested.connect(self._on_s1_canvas_shortcut)
+        self.s1_canvas.zoom_changed.connect(
+            lambda z: self.s1_zoom_lbl.setText(f"{int(round(z * 100))}%")
+        )
+        self.s1_zoom_out_btn.clicked.connect(self.s1_canvas.zoom_out)
+        self.s1_zoom_in_btn.clicked.connect(self.s1_canvas.zoom_in)
+        self.s1_reset_zoom_btn.clicked.connect(self.s1_canvas.reset_view)
         self.s1_scene.set_callbacks(
             {
                 "select": self._on_s1_node_selected,
@@ -401,6 +430,7 @@ class StructureRecallWidget(QWidget):
         self.s2_ctrl = MindmapDocumentController(self)
         self.s2_scene = MindmapScene(self.s2_ctrl, self)
         self.s2_canvas = MindmapCanvasView(self.s2_scene, self)
+        self.s2_canvas.set_minimap_visible(False)
         self.s2_canvas.setMinimumHeight(190)
         self.s2_scene.set_callbacks(
             {
@@ -452,9 +482,39 @@ class StructureRecallWidget(QWidget):
         self.s2_fit_btn = QPushButton("⛶")
         self.s2_fit_btn.setProperty("compactIcon", True)
         self.s2_fit_btn.setFixedHeight(30)
-        self.s2_fit_btn.setToolTip("Căn sơ đồ Mindmap vừa màn hình")
+        self.s2_fit_btn.setToolTip("Căn sơ đồ Mindmap vừa màn hình (Ctrl+0)")
         self.s2_fit_btn.clicked.connect(lambda: self.s2_canvas.fit_to_screen())
         f_top.addWidget(self.s2_fit_btn)
+
+        self.s2_zoom_out_btn = QPushButton("－")
+        self.s2_zoom_out_btn.setProperty("compactIcon", True)
+        self.s2_zoom_out_btn.setFixedHeight(30)
+        self.s2_zoom_out_btn.setToolTip("Thu nhỏ sơ đồ (Ctrl+-)")
+        self.s2_zoom_out_btn.clicked.connect(self.s2_canvas.zoom_out)
+        f_top.addWidget(self.s2_zoom_out_btn)
+
+        self.s2_zoom_lbl = QLabel("100%")
+        self.s2_zoom_lbl.setMinimumWidth(40)
+        self.s2_zoom_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_top.addWidget(self.s2_zoom_lbl)
+
+        self.s2_zoom_in_btn = QPushButton("＋")
+        self.s2_zoom_in_btn.setProperty("compactIcon", True)
+        self.s2_zoom_in_btn.setFixedHeight(30)
+        self.s2_zoom_in_btn.setToolTip("Phóng to sơ đồ (Ctrl++)")
+        self.s2_zoom_in_btn.clicked.connect(self.s2_canvas.zoom_in)
+        f_top.addWidget(self.s2_zoom_in_btn)
+
+        self.s2_reset_zoom_btn = QPushButton("1:1")
+        self.s2_reset_zoom_btn.setProperty("compactIcon", True)
+        self.s2_reset_zoom_btn.setFixedHeight(30)
+        self.s2_reset_zoom_btn.setToolTip("Đặt lại tỉ lệ 100%")
+        self.s2_reset_zoom_btn.clicked.connect(self.s2_canvas.reset_view)
+        f_top.addWidget(self.s2_reset_zoom_btn)
+
+        self.s2_canvas.zoom_changed.connect(
+            lambda z: self.s2_zoom_lbl.setText(f"{int(round(z * 100))}%")
+        )
         f_lay.addLayout(f_top)
 
         self.s2_slots_scroll = QScrollArea()
@@ -594,6 +654,11 @@ class StructureRecallWidget(QWidget):
                 QTimer.singleShot(25, self.s1_canvas.fit_to_screen)
             else:
                 QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._agg is not None:
+            QTimer.singleShot(25, self.fit_active_canvas)
 
     def set_expanded_mode(self, expanded: bool) -> None:
         if expanded:
@@ -1001,7 +1066,7 @@ class StructureRecallWidget(QWidget):
             "- Làm xong hãy bấm **`✅ Chấm Offline`** để kiểm tra từ khóa tức thì, hoặc bấm **`🤖 Nhờ AI chấm`** / **`📋 Copy Prompt AI`** để AI nhận xét, gợi ý điểm quan trọng và giải thích sâu."
         )
 
-    def _sync_stage2_canvas(self) -> None:
+    def _sync_stage2_canvas(self, *, fit_view: bool = True) -> None:
         if self._agg is None:
             return
         sub_nodes, _ = extract_target_subtree(
@@ -1066,7 +1131,8 @@ class StructureRecallWidget(QWidget):
             view_state=vs,
         )
         self.s2_scene.rebuild()
-        QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
+        if fit_view:
+            QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
 
     def _on_slot_text_changed(self, node_id: str, text: str) -> None:
         self._s2_answers[node_id] = text
@@ -1117,7 +1183,7 @@ class StructureRecallWidget(QWidget):
             edit.blockSignals(False)
         for lbl in self._slot_status_labels.values():
             lbl.setText("")
-        self._sync_stage2_canvas()
+        self._sync_stage2_canvas(fit_view=False)
         self.s2_score_lbl.setText(f"Đã xóa bài làm — {len(self._s2_slots)} nhánh sẵn sàng")
 
     def check_fill_offline(self) -> FillCheckResult | None:
@@ -1140,7 +1206,7 @@ class StructureRecallWidget(QWidget):
                 )
                 st_lbl.setText(badge)
 
-        self._sync_stage2_canvas()
+        self._sync_stage2_canvas(fit_view=False)
         self.s2_score_lbl.setText(
             f"Điểm Offline: {res.overall_score:.0f}%  •  ✅ {res.correct_count}  |  🟡 {res.partial_count}  |  ❌ {res.wrong_count}"
         )
