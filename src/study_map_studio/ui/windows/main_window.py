@@ -312,6 +312,7 @@ class StudyMapMainWindow(FluentWindow):
             self._ctx.config.set("theme", normalized, persist=True)
         self.settings_page.sync_from_config()
         self.planner_analytics_page._refresh_chart()
+        self.study_center_page.refresh_theme()
         self.update()
 
     def toggle_theme(self) -> None:
@@ -624,6 +625,10 @@ class StudyMapMainWindow(FluentWindow):
         self._cleaned_up = True
         try:
             self.mindmap_page.flush_save()
+        except Exception:
+            pass
+        try:
+            self.study_center_page.cleanup()
         except Exception:
             pass
         try:

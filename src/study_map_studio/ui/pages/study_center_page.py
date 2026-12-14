@@ -28,6 +28,7 @@ from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.ui.widgets.page_header import PageHeaderBar
 from study_map_studio.ui.widgets.scope_filter_bar import ScopeFilterBar
+from study_map_studio.ui.widgets.structure_recall_widget import StructureRecallWidget
 
 
 class StudyCenterPage(QWidget):
@@ -240,7 +241,15 @@ class StudyCenterPage(QWidget):
         st_lay.addWidget(split, 1)
         self.tabs.addTab(study_tab, "1. Học trên Mindmap")
 
-        # --- Tab 2: Notes & Bookmarks ---
+        # --- Tab 2: 2-Stage Structure Recall & Branch Cloze Practice ---
+        self.recall_practice = StructureRecallWidget(self._ctx, self)
+        self.recall_practice.prev_requested.connect(lambda: self._step_mindmap(-1))
+        self.recall_practice.next_requested.connect(lambda: self._step_mindmap(1))
+        self.recall_practice.toggle_filter_requested.connect(self._on_toggle_filter_clicked)
+        self.recall_practice.expand_area_requested.connect(self.set_study_area_expanded)
+        self.tabs.addTab(self.recall_practice, "2. Luyện Dựng Nhánh && Điền Ý")
+
+        # --- Tab 3: Notes & Bookmarks ---
         nb_tab = QWidget()
         nb_lay = QVBoxLayout(nb_tab)
         nb_lay.setContentsMargins(12, 12, 12, 12)
@@ -280,7 +289,7 @@ class StudyCenterPage(QWidget):
         self.nb_list = QListWidget()
         self.nb_list.itemDoubleClicked.connect(self._open_nb_item)
         nb_lay.addWidget(self.nb_list, 1)
-        self.tabs.addTab(nb_tab, "2. Ghi chú && Đánh dấu")
+        self.tabs.addTab(nb_tab, "3. Ghi chú && Đánh dấu")
 
         self.scene.set_callbacks(
             {
@@ -347,6 +356,7 @@ class StudyCenterPage(QWidget):
             finally:
                 self.branch_combo.blockSignals(False)
             self.controller.clear_document()
+            self.recall_practice.clear_mindmap()
             self.rate_status_lbl.setText("Chưa đánh giá")
             self.cur_node_lbl.setText("Không có Mindmap nào khớp bộ lọc đang chọn.")
             self.cur_detail_lbl.setText(
@@ -377,6 +387,9 @@ class StudyCenterPage(QWidget):
         idx = self.mm_combo.currentIndex() if has_valid else -1
         self.prev_mm_btn.setEnabled(has_valid and idx > 0)
         self.next_mm_btn.setEnabled(has_valid and idx < self.mm_combo.count() - 1)
+        self.recall_practice.sync_nav_buttons(
+            has_valid and idx > 0, has_valid and idx < self.mm_combo.count() - 1
+        )
         cur_item = next((it for it in self._filtered_items if it.id == str(mid)), None)
         is_fav = bool(cur_item.is_favorite) if cur_item else False
         self.star_mm_btn.setEnabled(has_valid)
@@ -423,14 +436,18 @@ class StudyCenterPage(QWidget):
             self._study_tab_layout.setSpacing(8)
 
         exp_text = "🗗 Thu gọn" if self._area_expanded else "⛶ Mở rộng"
-        for btn in (self.expand_area_btn, self.nb_expand_btn):
+        for btn in (self.expand_area_btn, self.nb_expand_btn, self.recall_practice.expand_area_btn):
             btn.blockSignals(True)
             btn.setChecked(self._area_expanded)
             btn.setText(exp_text)
             btn.blockSignals(False)
 
         filter_checked = False if self._area_expanded else self._filter_visible_pref
-        for btn in (self.toggle_filter_btn, self.nb_toggle_filter_btn):
+        for btn in (
+            self.toggle_filter_btn,
+            self.nb_toggle_filter_btn,
+            self.recall_practice.toggle_filter_btn,
+        ):
             btn.blockSignals(True)
             btn.setChecked(filter_checked)
             btn.blockSignals(False)
@@ -446,7 +463,11 @@ class StudyCenterPage(QWidget):
         else:
             self._filter_visible_pref = bool(checked)
             self.filter_bar.setVisible(bool(checked))
-        for btn in (self.toggle_filter_btn, self.nb_toggle_filter_btn):
+        for btn in (
+            self.toggle_filter_btn,
+            self.nb_toggle_filter_btn,
+            self.recall_practice.toggle_filter_btn,
+        ):
             btn.blockSignals(True)
             btn.setChecked(bool(checked))
             btn.blockSignals(False)
@@ -466,6 +487,13 @@ class StudyCenterPage(QWidget):
         )
         self.toggle_filter_btn.setText(label)
         self.nb_toggle_filter_btn.setText(label)
+        self.recall_practice.toggle_filter_btn.setText(label)
+
+    def refresh_theme(self) -> None:
+        self.recall_practice.refresh_theme()
+
+    def cleanup(self) -> None:
+        self.recall_practice.cleanup()
 
     def _load_selected_mindmap(self) -> None:
         mid = self.mm_combo.currentData()
@@ -491,6 +519,7 @@ class StudyCenterPage(QWidget):
             self.branch_combo.blockSignals(False)
 
         self._sync_nav_and_star_buttons()
+        self.recall_practice.set_mindmap(agg)
         self._apply_study_mode()
 
     def _apply_study_mode(self) -> None:

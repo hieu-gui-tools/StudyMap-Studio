@@ -241,6 +241,44 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert sc_ctrl.root_id not in win.study_center_page._masked_ids
     assert all(nid in win.study_center_page._masked_ids for nid in sc_ctrl.nodes if nid != sc_ctrl.root_id)
 
+    # Study Center: 2-Stage Structure Recall & Branch Cloze Practice (Levels 1, 2, 3, All)
+    mm_idx = win.study_center_page.mm_combo.findData(mm_id)
+    assert mm_idx >= 0
+    win.study_center_page.mm_combo.setCurrentIndex(mm_idx)
+    win.study_center_page.tabs.setCurrentIndex(1)
+    rp = win.study_center_page.recall_practice
+    rp.set_depth_level(1)
+    qtbot.wait(20)
+    # Stage 1: build 3 main branches for the seeded physiology mindmap -> 100% match at Level 1
+    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
+    rp.add_structure_child()
+    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
+    rp.add_structure_child()
+    rp.s1_ctrl.select_node(rp.s1_ctrl.root_id)
+    rp.add_structure_child()
+    s1_res = rp.check_structure()
+    assert s1_res is not None
+    assert s1_res.is_exact_match is True
+    assert s1_res.accuracy_percent == 100.0
+
+    # Stage 2: switch to Cloze Fill, test depth 2 & All, fill first slot, grade offline & build AI prompt
+    rp.set_stage(1)
+    rp.set_depth_level(2)
+    qtbot.wait(20)
+    assert len(rp._s2_slots) > 3
+    first_slot = rp._s2_slots[0]
+    rp._slot_inputs[first_slot.node_id].setText(first_slot.expected_title)
+    s2_res = rp.check_fill_offline()
+    assert s2_res is not None
+    assert s2_res.correct_count >= 1
+    ai_prompt = rp.copy_ai_review_prompt()
+    assert first_slot.expected_title in ai_prompt
+    assert "Cấp 2" in ai_prompt
+    rp.set_depth_level(0)  # All levels
+    assert len(rp._s2_slots) >= len(app_ctx.mindmap_service.load_mindmap(mm_id).nodes) - 1
+    win.apply_theme("dark", persist=False)
+    win.apply_theme("light", persist=False)
+
     # Settings Page: Global Mindmap Theme applies across all cards
     win.switchTo(win.settings_page)
     g_idx = win.settings_page.default_mm_theme_combo.findData("medical_teal")
