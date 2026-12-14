@@ -593,6 +593,19 @@ def get_page_stylesheet(theme_name: str) -> str:
         color: {sel_fg};
         border-color: {accent};
     }}
+    QPushButton[compactIcon="true"] {{
+        padding: 3px 6px;
+        min-height: 28px;
+        min-width: 30px;
+        font-size: 13.5px;
+        border-radius: 7px;
+    }}
+    QFrame#ToolbarSep {{
+        background-color: {border};
+        max-width: 1px;
+        min-width: 1px;
+        margin: 4px 2px;
+    }}
     QPushButton#primaryBtn {{
         background-color: {accent_bg};
         color: #FFFFFF;

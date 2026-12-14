@@ -68,53 +68,89 @@ class MindmapWorkspacePage(QWidget):
         tb_outer.setContentsMargins(10, 8, 10, 8)
         tb_outer.setSpacing(6)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(5)
+        def _make_icon_btn(
+            symbol: str,
+            tooltip: str,
+            *,
+            object_name: str = "",
+            checkable: bool = False,
+            checked: bool = False,
+        ) -> QPushButton:
+            btn = QPushButton(symbol)
+            btn.setProperty("compactIcon", True)
+            btn.setToolTip(tooltip)
+            btn.setFixedHeight(30)
+            btn.setMinimumWidth(32)
+            if object_name:
+                btn.setObjectName(object_name)
+            if checkable:
+                btn.setCheckable(True)
+                btn.setChecked(checked)
+            return btn
 
-        self.save_btn = QPushButton("💾 Lưu")
-        self.save_btn.setObjectName("primaryBtn")
+        def _make_sep() -> QFrame:
+            sep = QFrame()
+            sep.setObjectName("ToolbarSep")
+            sep.setFixedHeight(20)
+            return sep
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(4)
+
+        self.save_btn = _make_icon_btn("💾", "Lưu Mindmap (Ctrl+S)", object_name="primaryBtn")
         self.save_btn.clicked.connect(self.save_current_mindmap)
         self.save_status_lbl = QLabel("Đã lưu")
         self.save_status_lbl.setObjectName("badgePill")
 
-        self.undo_btn = QPushButton("↶ Hoàn tác")
+        self.undo_btn = _make_icon_btn("↶", "Hoàn tác (Ctrl+Z)")
         self.undo_btn.clicked.connect(self.controller.undo_stack.undo)
-        self.redo_btn = QPushButton("↷ Làm lại")
+        self.redo_btn = _make_icon_btn("↷", "Làm lại (Ctrl+Y)")
         self.redo_btn.clicked.connect(self.controller.undo_stack.redo)
 
-        self.add_child_btn = QPushButton("➕ Ý con")
+        self.add_child_btn = _make_icon_btn("➕", "Thêm ý con cho node đang chọn (Tab)")
         self.add_child_btn.clicked.connect(lambda: self._add_child_for_selected())
-        self.add_sib_btn = QPushButton("↳ Cùng cấp")
+        self.add_sib_btn = _make_icon_btn("↳", "Thêm ý cùng cấp (Enter)")
         self.add_sib_btn.clicked.connect(lambda: self._add_sibling_for_selected())
-        self.del_btn = QPushButton("🗑 Xóa")
-        self.del_btn.setObjectName("dangerBtn")
+        self.del_btn = _make_icon_btn("🗑", "Xóa node đang chọn (Delete)", object_name="dangerBtn")
         self.del_btn.clicked.connect(lambda: self._delete_selected_node())
 
         # Progressive expansion buttons
-        self.col_all_btn = QPushButton("Thu gọn tất cả")
+        self.col_all_btn = _make_icon_btn("⊟", "Thu gọn tất cả về Root")
         self.col_all_btn.clicked.connect(self.controller.collapse_all)
-        self.l1_btn = QPushButton("Cấp 1")
+        self.l1_btn = _make_icon_btn("1", "Mở rộng đến Cấp 1")
         self.l1_btn.clicked.connect(lambda: self.controller.expand_to_level(1))
-        self.l2_btn = QPushButton("Cấp 2")
+        self.l2_btn = _make_icon_btn("2", "Mở rộng đến Cấp 2")
         self.l2_btn.clicked.connect(lambda: self.controller.expand_to_level(2))
-        self.l3_btn = QPushButton("Cấp 3")
+        self.l3_btn = _make_icon_btn("3", "Mở rộng đến Cấp 3")
         self.l3_btn.clicked.connect(lambda: self.controller.expand_to_level(3))
-        self.l4_btn = QPushButton("Cấp 4")
+        self.l4_btn = _make_icon_btn("4", "Mở rộng đến Cấp 4")
         self.l4_btn.clicked.connect(lambda: self.controller.expand_to_level(4))
-        self.exp_all_btn = QPushButton("Mở tất cả")
+        self.exp_all_btn = _make_icon_btn("⊞", "Mở rộng tất cả các tầng")
         self.exp_all_btn.clicked.connect(self.controller.expand_all)
-        self.next_lvl_btn = QPushButton("Mở tầng tiếp +")
-        self.next_lvl_btn.setObjectName("primaryBtn")
+        self.next_lvl_btn = _make_icon_btn(
+            "+1", "Mở rộng thêm 1 tầng tiếp theo", object_name="primaryBtn"
+        )
         self.next_lvl_btn.clicked.connect(self.controller.expand_next_level)
+
+        self.exp_branch_btn = _make_icon_btn("🌿", "Mở rộng toàn bộ nhánh đang chọn")
+        self.exp_branch_btn.clicked.connect(lambda: self._expand_selected_branch())
+        self.col_branch_btn = _make_icon_btn("📦", "Thu gọn nhánh đang chọn")
+        self.col_branch_btn.clicked.connect(lambda: self._collapse_selected_branch())
+        self.auto_layout_btn = _make_icon_btn(
+            "◫", "Auto Layout — Sắp xếp lại sơ đồ tự động không chồng lấn"
+        )
+        self.auto_layout_btn.clicked.connect(self._reset_auto_layout)
 
         for w in (
             self.save_btn,
             self.save_status_lbl,
             self.undo_btn,
             self.redo_btn,
+            _make_sep(),
             self.add_child_btn,
             self.add_sib_btn,
             self.del_btn,
+            _make_sep(),
             self.col_all_btn,
             self.l1_btn,
             self.l2_btn,
@@ -122,99 +158,106 @@ class MindmapWorkspacePage(QWidget):
             self.l4_btn,
             self.exp_all_btn,
             self.next_lvl_btn,
+            _make_sep(),
+            self.exp_branch_btn,
+            self.col_branch_btn,
+            self.auto_layout_btn,
         ):
             row1.addWidget(w)
         row1.addStretch(1)
         tb_outer.addLayout(row1)
 
-        # Toolbar Row 2: Branch expand/collapse, View, Layout, Theme, Search, History, Panels
+        # Toolbar Row 2: View, Zoom, Theme, Search, History, Export, Panels
         row2 = QHBoxLayout()
-        row2.setSpacing(5)
+        row2.setSpacing(4)
 
-        self.exp_branch_btn = QPushButton("🌿 Mở nhánh")
-        self.exp_branch_btn.clicked.connect(lambda: self._expand_selected_branch())
-        self.col_branch_btn = QPushButton("📦 Thu nhánh")
-        self.col_branch_btn.clicked.connect(lambda: self._collapse_selected_branch())
-
-        self.auto_layout_btn = QPushButton("◫ Auto Layout")
-        self.auto_layout_btn.setToolTip("Sắp xếp lại sơ đồ tự động không chồng lấn")
-        self.auto_layout_btn.clicked.connect(self._reset_auto_layout)
-
-        self.fit_btn = QPushButton("⛶ Vừa màn hình")
+        self.fit_btn = _make_icon_btn("⛶", "Vừa màn hình (Fit to Screen)")
         self.fit_btn.clicked.connect(self.canvas.fit_to_screen)
-        self.center_root_btn = QPushButton("⌖ Về Root")
+        self.center_root_btn = _make_icon_btn("⌖", "Đưa Root về giữa màn hình")
         self.center_root_btn.clicked.connect(self.canvas.center_root)
-        self.zoom_out_btn = QPushButton("－")
+        self.zoom_out_btn = _make_icon_btn("－", "Thu nhỏ (Zoom Out)")
         self.zoom_out_btn.clicked.connect(self.canvas.zoom_out)
         self.zoom_lbl = QLabel("100%")
-        self.zoom_lbl.setMinimumWidth(42)
+        self.zoom_lbl.setMinimumWidth(40)
         self.zoom_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.zoom_in_btn = QPushButton("＋")
+        self.zoom_in_btn = _make_icon_btn("＋", "Phóng to (Zoom In)")
         self.zoom_in_btn.clicked.connect(self.canvas.zoom_in)
-        self.reset_zoom_btn = QPushButton("100%")
+        self.reset_zoom_btn = _make_icon_btn("1:1", "Đặt lại tỉ lệ hiển thị 100%")
         self.reset_zoom_btn.clicked.connect(self.canvas.reset_view)
 
         self.theme_combo = QComboBox()
+        self.theme_combo.setMaximumWidth(145)
+        self.theme_combo.setToolTip("Theme Mindmap toàn cục")
         for tid, th in MINDMAP_THEMES.items():
             self.theme_combo.addItem(th.name, tid)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo)
 
         self.conn_combo = QComboBox()
-        self.conn_combo.addItem("Đường cong Bezier", "bezier")
-        self.conn_combo.addItem("Đường vuông góc", "orthogonal")
+        self.conn_combo.setMaximumWidth(120)
+        self.conn_combo.setToolTip("Kiểu đường nối giữa các node")
+        self.conn_combo.addItem("〰 Bezier", "bezier")
+        self.conn_combo.addItem("┐ Vuông góc", "orthogonal")
         self.conn_combo.currentIndexChanged.connect(self._on_connector_combo)
 
-        self.find_btn = QPushButton("🔍 Tìm (Ctrl+F)")
-        self.find_btn.setCheckable(True)
+        self.find_btn = _make_icon_btn(
+            "🔍", "Tìm kiếm node trên sơ đồ (Ctrl+F)", checkable=True
+        )
         self.find_btn.toggled.connect(self._toggle_find_bar)
 
-        self.minimap_btn = QPushButton("🗺 Mini-Map")
-        self.minimap_btn.setCheckable(True)
-        self.minimap_btn.setChecked(True)
+        self.minimap_btn = _make_icon_btn(
+            "🗺", "Bật / tắt bản đồ thu nhỏ (Mini-Map)", checkable=True, checked=True
+        )
         self.minimap_btn.toggled.connect(self.canvas.set_minimap_visible)
 
-        self.history_btn = QPushButton("🕒 Phiên bản")
+        self.history_btn = _make_icon_btn("🕒", "Lịch sử phiên bản Mindmap")
         self.history_btn.clicked.connect(self._open_version_history)
 
-        self.theme_studio_btn = QPushButton("🎨 Theme Studio")
+        self.theme_studio_btn = _make_icon_btn(
+            "🎨", "Mở Theme Studio (tùy chỉnh màu sắc, font, kiểu node)"
+        )
         self.theme_studio_btn.clicked.connect(self._open_theme_studio)
 
-        self.ai_import_btn = QPushButton("🤖 AI / JSON")
+        self.ai_import_btn = _make_icon_btn("🤖", "AI Prompt Generator & Import JSON")
         self.ai_import_btn.clicked.connect(self._open_ai_studio)
 
-        self.save_tpl_btn = QPushButton("🧩 Lưu Mẫu")
+        self.save_tpl_btn = _make_icon_btn(
+            "🧩", "Lưu Mindmap hiện tại thành Mẫu (Template)"
+        )
         self.save_tpl_btn.clicked.connect(self._save_as_template)
 
-        self.export_btn = QPushButton("📤 Xuất file")
-        self.export_btn.setObjectName("successBtn")
+        self.export_btn = _make_icon_btn(
+            "📤",
+            "Xuất Mindmap (PNG, SVG, PDF, Word, JSON)",
+            object_name="successBtn",
+        )
         self.export_btn.clicked.connect(self._open_export_studio)
 
-        self.left_toggle_btn = QPushButton("◧ Cây điều hướng")
-        self.left_toggle_btn.setCheckable(True)
-        self.left_toggle_btn.setChecked(True)
+        self.left_toggle_btn = _make_icon_btn(
+            "◧", "Hiện / ẩn bảng Cây điều hướng bên trái", checkable=True, checked=True
+        )
         self.left_toggle_btn.toggled.connect(lambda v: self.nav_panel.setVisible(v))
 
-        self.right_toggle_btn = QPushButton("◨ Inspector")
-        self.right_toggle_btn.setCheckable(True)
-        self.right_toggle_btn.setChecked(True)
+        self.right_toggle_btn = _make_icon_btn(
+            "◨", "Hiện / ẩn bảng Inspector chi tiết bên phải", checkable=True, checked=True
+        )
         self.right_toggle_btn.toggled.connect(lambda v: self.inspector_panel.setVisible(v))
 
-        self.fullscreen_btn = QPushButton("🖵 Toàn màn hình")
-        self.fullscreen_btn.setCheckable(True)
+        self.fullscreen_btn = _make_icon_btn(
+            "🖵", "Bật / tắt chế độ Toàn màn hình", checkable=True
+        )
         self.fullscreen_btn.toggled.connect(self._on_fullscreen_toggled)
 
         for w in (
-            self.exp_branch_btn,
-            self.col_branch_btn,
-            self.auto_layout_btn,
             self.fit_btn,
             self.center_root_btn,
             self.zoom_out_btn,
             self.zoom_lbl,
             self.zoom_in_btn,
             self.reset_zoom_btn,
+            _make_sep(),
             self.theme_combo,
             self.conn_combo,
+            _make_sep(),
             self.find_btn,
             self.minimap_btn,
             self.history_btn,
@@ -222,6 +265,7 @@ class MindmapWorkspacePage(QWidget):
             self.ai_import_btn,
             self.save_tpl_btn,
             self.export_btn,
+            _make_sep(),
             self.left_toggle_btn,
             self.right_toggle_btn,
             self.fullscreen_btn,

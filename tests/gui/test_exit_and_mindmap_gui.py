@@ -97,6 +97,44 @@ def test_mindmap_workspace_gui_progressive_levels_edit_and_search(
     assert "1/" in mm_page.find_count_lbl.text()
     assert len(scene.node_items) > 1  # ancestor path was revealed!
 
+    # Verify compact symbol buttons & descriptive tooltips on Mindmap toolbar
+    toolbar_icon_buttons = (
+        mm_page.save_btn,
+        mm_page.undo_btn,
+        mm_page.redo_btn,
+        mm_page.add_child_btn,
+        mm_page.add_sib_btn,
+        mm_page.del_btn,
+        mm_page.col_all_btn,
+        mm_page.l1_btn,
+        mm_page.l2_btn,
+        mm_page.l3_btn,
+        mm_page.l4_btn,
+        mm_page.exp_all_btn,
+        mm_page.next_lvl_btn,
+        mm_page.exp_branch_btn,
+        mm_page.col_branch_btn,
+        mm_page.auto_layout_btn,
+        mm_page.fit_btn,
+        mm_page.center_root_btn,
+        mm_page.zoom_out_btn,
+        mm_page.zoom_in_btn,
+        mm_page.reset_zoom_btn,
+        mm_page.find_btn,
+        mm_page.minimap_btn,
+        mm_page.history_btn,
+        mm_page.theme_studio_btn,
+        mm_page.ai_import_btn,
+        mm_page.save_tpl_btn,
+        mm_page.export_btn,
+        mm_page.left_toggle_btn,
+        mm_page.right_toggle_btn,
+        mm_page.fullscreen_btn,
+    )
+    for btn in toolbar_icon_buttons:
+        assert len(btn.text()) <= 3
+        assert btn.toolTip().strip() != ""
+
     mm_page.save_current_mindmap()
     win.cleanup()
     win.close()
