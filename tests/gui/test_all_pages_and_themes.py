@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QIcon, QWheelEvent
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
 from study_map_studio.ai_prompt.import_service import MindmapImportService
 from study_map_studio.ai_prompt.json_validator import repair_and_validate_mindmap_json
@@ -336,32 +337,39 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     qtbot.wait(10)
     assert rp._wordbank_expanded is False
 
+    # Word Bank stays unfiltered while typing into blank opens floating autocomplete popup above blank
     sample_term, sample_norm, _ = rp._wordbank_pills[-1]
-    sample_query = sample_term.split()[0]
+    prefix_len = max(2, min(len(sample_term) - 1, 5))
+    sample_query = sample_term[:prefix_len]
     second_edit.setText(sample_query)
-    qtbot.wait(10)
-    visible_pills = [t for t, _tn, p in rp._wordbank_pills if not p.isHidden()]
-    assert sample_term in visible_pills
-    if len(rp._wordbank_pills) > len(visible_pills):
-        assert len(visible_pills) < len(rp._wordbank_pills)
-
-    # Unaccented query still matches accented Vietnamese pill
-    ascii_tok = sample_norm.split()[0]
-    second_edit.setText(ascii_tok)
-    qtbot.wait(10)
-    assert any(t == sample_term and not p.isHidden() for t, _tn, p in rp._wordbank_pills)
-
-    # Non-matching query hides all pills and displays empty-filter feedback
-    second_edit.setText("zzzz_khong_khop_999")
-    qtbot.wait(10)
-    assert all(p.isHidden() for _t, _tn, p in rp._wordbank_pills)
-    assert not rp._s2_wb_empty_lbl.isHidden()
-
-    # Clearing query restores all pills cleanly
-    second_edit.setText("")
-    qtbot.wait(10)
+    qtbot.wait(15)
+    # Word Bank keeps all pills visible (does not filter inside the Word Bank panel)
     assert all(not p.isHidden() for _t, _tn, p in rp._wordbank_pills)
-    assert rp._s2_wb_empty_lbl.isHidden()
+    assert rp._suggestion_popup.isVisible() is True
+    popup_items = [rp._suggestion_popup.item(i).text() for i in range(rp._suggestion_popup.count())]
+    assert any(sample_term in txt for txt in popup_items)
+
+    # Unaccented prefix still surfaces accented Vietnamese suggestions
+    ascii_prefix = sample_norm[: max(2, min(len(sample_norm) - 1, 5))]
+    second_edit.setText(ascii_prefix)
+    qtbot.wait(15)
+    assert rp._suggestion_popup.isVisible() is True
+    popup_items_ascii = [
+        rp._suggestion_popup.item(i).text() for i in range(rp._suggestion_popup.count())
+    ]
+    assert any(sample_term in txt for txt in popup_items_ascii)
+
+    # Non-matching query hides popup without hiding Word Bank pills
+    second_edit.setText("zzzz_khong_khop_999")
+    qtbot.wait(15)
+    assert rp._suggestion_popup.isVisible() is False
+    assert all(not p.isHidden() for _t, _tn, p in rp._wordbank_pills)
+
+    # Clearing query hides popup cleanly
+    second_edit.setText("")
+    qtbot.wait(15)
+    assert rp._suggestion_popup.isVisible() is False
+    assert all(not p.isHidden() for _t, _tn, p in rp._wordbank_pills)
 
     ai_prompt = rp.copy_ai_review_prompt()
     assert first_slot.expected_title in ai_prompt
@@ -646,3 +654,106 @@ def test_study_center_state_persistence_across_reopen(qtbot, app_ctx: AppContext
 
     win2.cleanup()
     win2.close()
+
+
+def test_inline_suggestion_popup_above_blank_capped_at_5_and_scrollable(
+    qtbot, app_ctx: AppContext
+) -> None:
+    terms = [
+        "khí phế nang",
+        "khí cặn chức năng",
+        "khí lưu thông",
+        "khí dự trữ hít vào",
+        "khí dự trữ thở ra",
+        "khí dung tích sống",
+        "khí khuếch tán",
+    ]
+    payload = json.dumps(
+        {
+            "schema_version": "1.0",
+            "title": "Các thể tích khí hô hấp",
+            "word_bank": terms,
+            "root": {
+                "id": "r",
+                "title": "Các thể tích khí",
+                "children": [
+                    {
+                        "id": "b1",
+                        "title": "1. Dung tích chứa khí lưu thông",
+                        "keywords": ["khí lưu thông"],
+                        "children": [],
+                    },
+                    {
+                        "id": "b2",
+                        "title": "2. Thể tích chứa khí phế nang",
+                        "keywords": ["khí phế nang"],
+                        "children": [],
+                    },
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+    doc = repair_and_validate_mindmap_json(payload).document
+    assert doc is not None
+    mm_id = MindmapImportService(app_ctx.mindmap_service).import_as_new(app_ctx.workspace_id, doc)
+    agg = app_ctx.mindmap_service.load_mindmap(mm_id)
+
+    rp = StructureRecallWidget(app_ctx)
+    qtbot.addWidget(rp)
+    rp.resize(980, 680)
+    rp.move(40, 80)
+    rp.show()
+    rp.set_mindmap(agg)
+    rp.set_depth_level(1)
+    rp.set_stage(1)
+    rp.s2_wordbank_btn.setChecked(True)
+    qtbot.wait(25)
+
+    first_slot = rp._s2_slots[0]
+    first_edit = rp._slot_blank_inputs[first_slot.node_id][0]
+    first_edit.setFocus()
+    first_edit.setText("khi")
+    qtbot.wait(20)
+
+    popup = rp._suggestion_popup
+    assert popup.isVisible() is True
+    assert popup.count() == len(terms)  # > 5 total suggestions
+    assert popup.height() <= popup.MAX_VISIBLE_ITEMS * popup.ROW_HEIGHT + 10
+    assert popup.verticalScrollBar().maximum() > 0
+
+    # Popup renders directly above the active blank input
+    edit_top_y = first_edit.mapTo(rp, QPoint(0, 0)).y()
+    assert popup.y() + popup.height() <= edit_top_y + 2
+
+    # Mouse wheel scrolls smoothly through suggestions beyond the first 5
+    scroll_before = popup.verticalScrollBar().value()
+    center = QPointF(popup.viewport().rect().center())
+    g_center = QPointF(popup.mapToGlobal(popup.viewport().rect().center()))
+    wheel_ev = QWheelEvent(
+        center,
+        g_center,
+        QPoint(0, -120),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(popup.viewport(), wheel_ev)
+    qtbot.wait(10)
+    assert popup.verticalScrollBar().value() > scroll_before
+
+    # Clicking/selecting a suggestion fills the blank, closes popup & disables 1-time pill
+    second_item = popup.item(1)
+    assert second_item is not None
+    chosen_text = str(second_item.data(Qt.ItemDataRole.UserRole))
+    popup.itemClicked.emit(second_item)
+    qtbot.wait(15)
+    assert first_edit.text() == chosen_text
+    assert popup.isVisible() is False
+    wb_map = {w: btn for w, _wn, btn in rp._wordbank_pills}
+    assert wb_map[chosen_text].isEnabled() is False
+
+    rp.cleanup()
+    rp.close()
