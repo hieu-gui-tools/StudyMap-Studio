@@ -541,9 +541,37 @@ def test_wordbank_repeat_counts_and_never_disabled(qtbot, app_ctx: AppContext) -
 
     # Clearing blank 2 restores '(2)'
     second_node_id = rp._s2_slots[1].node_id
+    third_node_id = rp._s2_slots[2].node_id
     rp._slot_blank_inputs[second_node_id][0].setText("")
     qtbot.wait(10)
     assert pill_kt.text() == "khuếch tán (2)"
+
+    # Direct manual typing (without clicking pill) also decrements/dims automatically:
+    # 1) Typing unaccented 'khuech tan' into blank 2 decrements '(2)' -> 'khuếch tán'
+    rp._slot_blank_inputs[second_node_id][0].setText("khuech tan")
+    qtbot.wait(10)
+    assert pill_kt.text() == "khuếch tán"
+    assert pill_kt.isEnabled() is True
+
+    # 2) Typing into blank 3 exhausts all 3 occurrences -> pill dims/disables
+    rp._slot_blank_inputs[third_node_id][0].setText("khuếch tán")
+    qtbot.wait(10)
+    assert pill_kt.isEnabled() is False
+
+    # Clearing blank 3 re-enables pill_kt immediately
+    rp._slot_blank_inputs[third_node_id][0].setText("")
+    qtbot.wait(10)
+    assert pill_kt.isEnabled() is True
+
+    # 3) Direct manual typing of a 1-time term ('CO2') disables pill_co2 immediately; clearing re-enables
+    co2_edit = rp._slot_blank_inputs[third_node_id][1]
+    assert pill_co2.isEnabled() is True
+    co2_edit.setText("CO2")
+    qtbot.wait(10)
+    assert pill_co2.isEnabled() is False
+    co2_edit.setText("")
+    qtbot.wait(10)
+    assert pill_co2.isEnabled() is True
 
     rp.cleanup()
     rp.close()

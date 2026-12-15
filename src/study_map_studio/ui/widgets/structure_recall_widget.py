@@ -1493,9 +1493,12 @@ class StructureRecallWidget(QWidget):
                 pill.setText(new_label)
                 pill.adjustSize()
                 changed = True
-            if not pill.isEnabled():
-                pill.setEnabled(True)
-            if total >= 2:
+            should_enable = remaining > 0
+            if pill.isEnabled() != should_enable:
+                pill.setEnabled(should_enable)
+            if remaining == 0:
+                pill.setToolTip(f"Đã dùng đủ '{word}' ({total}/{total} lần)")
+            elif total >= 2:
                 pill.setToolTip(
                     f"Bấm để điền '{word}' vào ô đang chọn (còn {remaining}/{total} lần)"
                 )
