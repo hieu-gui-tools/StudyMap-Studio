@@ -130,6 +130,12 @@ class AIStudioDialog(QDialog):
             self.density_combo.addItem(label, k)
         self.density_combo.setCurrentIndex(2)
         form.addRow("Mật độ nội dung:", self.density_combo)
+
+        self.include_wordbank_chk = QCheckBox(
+            "Tạo kèm Ngân hàng từ Cloze (word_bank + từ gây nhiễu)"
+        )
+        self.include_wordbank_chk.setChecked(True)
+        form.addRow("Luyện điền ý:", self.include_wordbank_chk)
         l1_lay.addLayout(form)
 
         l1_lay.addWidget(QLabel(f"Nội dung nguồn ({initial_source_label}):"))
@@ -256,6 +262,7 @@ class AIStudioDialog(QDialog):
             depth=str(self.depth_combo.currentData()),
             branch_count=str(self.branch_combo.currentData()),
             content_density=str(self.density_combo.currentData()),
+            include_word_bank=self.include_wordbank_chk.isChecked(),
         )
         self.prompt_preview.setPlainText(PromptBuilder.build(cfg))
 

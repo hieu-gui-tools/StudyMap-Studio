@@ -42,7 +42,21 @@ class MindmapDocumentSchema(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     title: str = Field(min_length=1)
     description: str = ""
+    word_bank: list[str] = Field(default_factory=list)
     root: MindmapNodeSchema
+
+    @field_validator("word_bank")
+    @classmethod
+    def _clean_word_bank(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            s = str(raw).strip()
+            k = s.casefold()
+            if s and k not in seen:
+                seen.add(k)
+                cleaned.append(s)
+        return cleaned
 
     @field_validator("title")
     @classmethod

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 
@@ -47,6 +47,18 @@ def _extract_leading_number(title: str) -> int | None:
         return None
 
 
+def _clean_word_bank(terms: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in terms:
+        s = str(raw).strip()
+        k = s.casefold()
+        if s and k not in seen:
+            seen.add(k)
+            cleaned.append(s)
+    return cleaned
+
+
 @dataclass(slots=True)
 class SourceRefData:
     id: str
@@ -74,6 +86,7 @@ class MindmapAggregate:
     view_state: ViewStateData
     sources: list[SourceRefData]
     child_counts: dict[str, int]
+    word_bank: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -359,9 +372,17 @@ class MindmapService:
 
             nodes: dict[str, NodeData] = {}
             root_id = mm.root_node_id or ""
+            word_bank: list[str] = []
             for n in db_nodes:
                 if n.parent_id is None and not root_id:
                     root_id = n.id
+                if n.id == root_id or n.parent_id is None:
+                    try:
+                        meta = json.loads(n.metadata_json or "{}")
+                        if isinstance(meta, dict) and isinstance(meta.get("word_bank"), list):
+                            word_bank = _clean_word_bank([str(x) for x in meta["word_bank"]])
+                    except Exception:
+                        pass
                 try:
                     kw = json.loads(n.keywords_json) if n.keywords_json else []
                     if not isinstance(kw, list):
@@ -440,6 +461,7 @@ class MindmapService:
                 view_state=view_state,
                 sources=sources,
                 child_counts=child_counts,
+                word_bank=word_bank,
             )
 
     def save_mindmap_state(
@@ -451,6 +473,7 @@ class MindmapService:
         *,
         title: str | None = None,
         status: str | None = None,
+        word_bank: list[str] | None = None,
     ) -> None:
         """Persist full Mindmap node tree, recomputing depth/node_type, plus view state."""
         with self._db.session_scope() as session:
@@ -514,6 +537,16 @@ class MindmapService:
                 n_type = "root" if nid == root_node_id else ("branch" if has_children else "leaf")
                 kw_json = json.dumps(nd.keywords, ensure_ascii=False)
                 row = existing_rows.get(nid)
+                meta_json_val: str | None = None
+                if nid == root_node_id and word_bank is not None:
+                    try:
+                        prev_meta = json.loads(row.metadata_json or "{}") if row is not None else {}
+                        if not isinstance(prev_meta, dict):
+                            prev_meta = {}
+                    except Exception:
+                        prev_meta = {}
+                    prev_meta["word_bank"] = _clean_word_bank(word_bank)
+                    meta_json_val = json.dumps(prev_meta, ensure_ascii=False)
                 if row is None:
                     row = MindmapNode(
                         id=nd.id,
@@ -532,6 +565,7 @@ class MindmapService:
                         manual_x=nd.manual_x,
                         manual_y=nd.manual_y,
                         is_bookmarked=nd.is_bookmarked,
+                        metadata_json=meta_json_val or "{}",
                     )
                     session.add(row)
                 else:
@@ -549,6 +583,8 @@ class MindmapService:
                     row.manual_x = nd.manual_x
                     row.manual_y = nd.manual_y
                     row.is_bookmarked = nd.is_bookmarked
+                    if meta_json_val is not None:
+                        row.metadata_json = meta_json_val
 
             vs = self._repo.get_view_state(session, mindmap_id)
             exp_json = json.dumps(sorted(view_state.expanded_ids), ensure_ascii=False)
@@ -808,8 +844,33 @@ class MindmapService:
             schema_version="1.0",
             title=agg.title,
             description=agg.description,
+            word_bank=list(agg.word_bank),
             root=build_node(agg.root_node_id),
         )
+
+    def save_mindmap_word_bank(self, mindmap_id: str, terms: list[str]) -> list[str]:
+        """Persist custom/AI Cloze Word Bank terms on the Mindmap root node's metadata_json."""
+        cleaned = _clean_word_bank(terms)
+        with self._db.session_scope() as session:
+            mm = self._repo.get_mindmap(session, mindmap_id)
+            if mm is None:
+                raise NotFoundError("Không tìm thấy Mindmap để lưu Ngân hàng từ.")
+            root_node = session.get(MindmapNode, mm.root_node_id) if mm.root_node_id else None
+            if root_node is None:
+                db_nodes = self._repo.list_nodes(session, mindmap_id)
+                root_node = next((n for n in db_nodes if n.parent_id is None), None)
+            if root_node is not None:
+                try:
+                    meta = json.loads(root_node.metadata_json or "{}")
+                    if not isinstance(meta, dict):
+                        meta = {}
+                except Exception:
+                    meta = {}
+                meta["word_bank"] = cleaned
+                root_node.metadata_json = json.dumps(meta, ensure_ascii=False)
+                mm.updated_at = utc_now()
+                session.flush()
+        return cleaned
 
     def create_version_snapshot(self, mindmap_id: str, label: str = "") -> MindmapVersionItem:
         doc = self.export_schema_document(mindmap_id)

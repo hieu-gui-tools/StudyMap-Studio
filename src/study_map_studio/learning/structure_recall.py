@@ -8,6 +8,7 @@ Stage 2: Fill words/meanings into sentence-template branch cards, grade offline,
 from __future__ import annotations
 
 import html
+import json
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -1543,3 +1544,106 @@ def render_feedback_html(markdown_text: str, *, is_dark: bool) -> str:
         f"em {{ color:{muted}; }}"
         f"</style></head><body>{body}</body></html>"
     )
+
+
+def build_ai_wordbank_prompt(
+    mindmap_title: str,
+    max_depth: int,
+    slots: list[BranchFillSlot],
+    *,
+    existing_terms: list[str] | None = None,
+) -> str:
+    """Build a specialized Vietnamese AI prompt to generate core Cloze terms + realistic distractors."""
+    lines = [
+        "Bạn là chuyên gia thiết kế bài luyện tập điền khuyết (Cloze) cho sơ đồ tư duy học thuật.",
+        "Hãy tạo danh sách Ngân hàng từ gồm CÁC CỤM TỪ ĐÚNG TRỌNG TÂM và CÁC TỪ GÂY NHIỄU HỢP LÝ (cùng chuyên ngành, dễ nhầm khi thi) để người học luyện tập phân biệt.",
+        "",
+        f"CHỦ ĐỀ MINDMAP: {mindmap_title}",
+        f"PHẠM VI: {depth_level_label(max_depth)} ({len(slots)} nhánh)",
+        "",
+        "NỘI DUNG CÁC NHÁNH:",
+    ]
+    for slot in slots[:30]:
+        blanks_str = ", ".join(b.answer for b in slot.cloze_blanks) if slot.cloze_blanks else slot.expected_title
+        sum_part = f" — {slot.expected_summary}" if slot.expected_summary else ""
+        lines.append(f"- [{slot.path_label}] {slot.expected_title}{sum_part} (Đang che: {blanks_str})")
+
+    if existing_terms:
+        lines.append("")
+        lines.append(f"CỤM TỪ ĐÃ CÓ TỰ ĐỘNG: {', '.join(existing_terms[:25])}")
+
+    lines.extend(
+        [
+            "",
+            "YÊU CẦU OUTPUT (BẮT BUỘC CHỈ TRẢ VỀ JSON HỢP LỆ, KHÔNG GIẢI THÍCH THÊM):",
+            "{",
+            '  "word_bank": ["cụm từ khóa / số liệu / công thức trọng tâm ngắn gọn (1-5 từ)"],',
+            '  "distractors": ["6 đến 10 cụm từ gây nhiễu cùng chuyên ngành hoặc số liệu dễ nhầm"]',
+            "}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _extract_cleaned_wordbank_items(raw_items: list[object]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        text = str(item).strip()
+        text = re.sub(r"^(?:[\-*•●◦▸➤➢]+\s*|\d+\s*[.)]\s+)", "", text).strip().strip("\"'")
+        if not text or len(text) > 65:
+            continue
+        k = text.casefold()
+        if k not in seen:
+            seen.add(k)
+            cleaned.append(text)
+    return cleaned
+
+
+def parse_ai_wordbank_response(raw_text: str) -> list[str]:
+    """Parse AI response (JSON object, fenced JSON, JSON list, or bulleted lines) into Word Bank terms."""
+    text = raw_text.strip()
+    if not text:
+        return []
+
+    # Strip optional markdown code fences ```json ... ```
+    fence_m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    if fence_m:
+        text = fence_m.group(1).strip()
+
+    # Try parsing as JSON object or list directly (or inner {...} / [...])
+    json_candidates = [text]
+    obj_m = re.search(r"\{[\s\S]*\}", text)
+    if obj_m:
+        json_candidates.append(obj_m.group(0))
+    arr_m = re.search(r"\[[\s\S]*\]", text)
+    if arr_m:
+        json_candidates.append(arr_m.group(0))
+
+    for cand in json_candidates:
+        try:
+            data = json.loads(cand)
+        except Exception:
+            continue
+        if isinstance(data, list):
+            return _extract_cleaned_wordbank_items(data)
+        if isinstance(data, dict):
+            collected: list[object] = []
+            for key in ("word_bank", "terms", "words", "keywords", "distractors"):
+                val = data.get(key)
+                if isinstance(val, list):
+                    collected.extend(val)
+            if collected:
+                return _extract_cleaned_wordbank_items(collected)
+
+    # Plain-text fallback: split by newlines / bullets / commas
+    raw_lines: list[object] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "," in stripped and len(stripped) > 40:
+            raw_lines.extend(stripped.split(","))
+        else:
+            raw_lines.append(stripped)
+    return _extract_cleaned_wordbank_items(raw_lines)

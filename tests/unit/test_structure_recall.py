@@ -7,6 +7,7 @@ import httpx
 from study_map_studio.ai_prompt.providers import AIProviderConfig, invoke_ai_provider
 from study_map_studio.learning.structure_recall import (
     build_ai_review_prompt,
+    build_ai_wordbank_prompt,
     build_fill_slots,
     build_sentence_template,
     build_smart_cloze,
@@ -16,6 +17,7 @@ from study_map_studio.learning.structure_recall import (
     format_offline_report_markdown,
     make_first_letter_hint,
     make_medium_hint,
+    parse_ai_wordbank_response,
     render_feedback_html,
     render_filled_sentence,
 )
@@ -304,3 +306,33 @@ def test_per_blank_cloze_grading_strict_numbers_and_render_filled() -> None:
     assert bad_blanks
     assert bad_blanks[0].status == "wrong"
     assert "Sai số liệu" in bad_blanks[0].feedback
+
+
+def test_ai_wordbank_prompt_and_response_parser() -> None:
+    nodes, root_id = _build_sample_mindmap()
+    slots = build_fill_slots(nodes, root_id, max_depth=1, blank_mode="cloze_smart")
+    wb_prompt = build_ai_wordbank_prompt(
+        "Sinh lý hô hấp",
+        1,
+        slots,
+        existing_terms=["thông khí phổi"],
+    )
+    assert "Sinh lý hô hấp" in wb_prompt
+    assert "word_bank" in wb_prompt
+    assert "distractors" in wb_prompt
+    assert "thông khí phổi" in wb_prompt
+
+    fenced_obj = """```json
+    {
+      "word_bank": ["Thông khí phổi", "Trao đổi khí", "thông khí phổi"],
+      "distractors": ["Áp suất dương", "Khuếch tán chủ động"]
+    }
+    ```"""
+    parsed_obj = parse_ai_wordbank_response(fenced_obj)
+    assert parsed_obj == ["Thông khí phổi", "Trao đổi khí", "Áp suất dương", "Khuếch tán chủ động"]
+
+    parsed_arr = parse_ai_wordbank_response('["C3-C5", "70%", "60%"]')
+    assert parsed_arr == ["C3-C5", "70%", "60%"]
+
+    parsed_lines = parse_ai_wordbank_response("- P1.V1 = P2.V2\n2. HbO2\n• Surfactant")
+    assert parsed_lines == ["P1.V1 = P2.V2", "HbO2", "Surfactant"]

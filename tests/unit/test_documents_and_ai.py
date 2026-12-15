@@ -109,16 +109,19 @@ def test_prompt_builder_json_validator_and_import_modes(app_ctx: AppContext) -> 
             depth="3",
             branch_count="3-5",
             content_density="balanced",
+            include_word_bank=True,
         )
     )
     assert "Sinh lý hô hấp" in prompt
     assert "schema_version" in prompt
+    assert "word_bank" in prompt
 
     raw_fenced = """```json
     {
       "schema_version": "1.0",
       "title": "Sinh lý hô hấp",
       "description": "Từ AI",
+      "word_bank": ["thông khí phổi", "surfactant", "áp suất dương"],
       "root": {
         "id": "root",
         "title": "Sinh lý hô hấp",
@@ -136,11 +139,15 @@ def test_prompt_builder_json_validator_and_import_modes(app_ctx: AppContext) -> 
     repaired_rep = repair_and_validate_mindmap_json(raw_fenced, auto_repair_ids=True)
     assert repaired_rep.is_valid and repaired_rep.document is not None
     assert repaired_rep.node_count == 3
+    assert repaired_rep.document.word_bank == ["thông khí phổi", "surfactant", "áp suất dương"]
 
     imp_svc = MindmapImportService(app_ctx.mindmap_service)
     mm_id = imp_svc.import_as_new(app_ctx.workspace_id, repaired_rep.document)
     agg1 = app_ctx.mindmap_service.load_mindmap(mm_id)
     assert len(agg1.nodes) == 3
+    assert agg1.word_bank == ["thông khí phổi", "surfactant", "áp suất dương"]
+    exported_doc = app_ctx.mindmap_service.export_schema_document(mm_id)
+    assert exported_doc.word_bank == ["thông khí phổi", "surfactant", "áp suất dương"]
 
     # Merge a new branch
     merge_json = json.dumps(

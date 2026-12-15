@@ -44,6 +44,11 @@ MINDMAP_JSON_SCHEMA_EXAMPLE = """{
   "schema_version": "1.0",
   "title": "Tên chủ đề trung tâm",
   "description": "Mô tả ngắn gọn về sơ đồ",
+  "word_bank": [
+    "cụm từ khóa 1",
+    "số liệu hoặc công thức quan trọng",
+    "từ gây nhiễu sát nghĩa cùng chuyên ngành"
+  ],
   "root": {
     "id": "root",
     "title": "Tên chủ đề trung tâm",
@@ -97,6 +102,7 @@ YÊU CẦU:
 14. Nếu thiếu thông tin, không tự suy đoán.
 15. Gắn nguồn và số trang vào `source_refs` nếu có dữ liệu.
 16. Mọi node phải có `id` duy nhất và `children` là mảng (`[]` đối với node lá). Không tự thêm trường đếm số lượng con.
+17. Nếu được yêu cầu tạo kèm Ngân hàng từ Cloze, bổ sung trường `word_bank` ở cấp gốc gồm 8–20 cụm từ khóa ngắn, số liệu/công thức chốt và một số từ gây nhiễu sát nghĩa cùng chủ đề để luyện điền khuyết.
 
 CẤU TRÚC OUTPUT:
 Xuất dữ liệu theo JSON Schema v1.0 của StudyMap Studio.

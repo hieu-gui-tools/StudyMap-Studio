@@ -26,6 +26,7 @@ class PromptConfig:
     branch_count: str = "auto"
     custom_branches: str = ""
     content_density: str = "balanced"
+    include_word_bank: bool = True
     extra_instructions: str = ""
 
 
@@ -41,12 +42,19 @@ class PromptBuilder:
         if cfg.branch_count == "custom" and cfg.custom_branches.strip():
             branch_text = f"Số nhánh mong muốn: {cfg.custom_branches.strip()}"
 
+        wb_line = (
+            "- Ngân hàng từ Cloze (`word_bank`): Bắt buộc tạo thêm mảng word_bank (8–20 cụm từ trọng tâm + từ gây nhiễu cùng chuyên ngành) cho luyện điền từ Cloze"
+            if cfg.include_word_bank
+            else "- Ngân hàng từ Cloze (`word_bank`): Không cần tạo trường word_bank (có thể để mảng rỗng [])"
+        )
+
         config_lines = [
             f"- Định dạng nội dung: {OUTPUT_STRUCTURES.get(cfg.output_structure, cfg.output_structure)}",
             f"- Phong cách học tập: {LEARNING_STYLES.get(cfg.learning_style, cfg.learning_style)}",
             f"- Độ sâu sơ đồ: {DEPTH_OPTIONS.get(cfg.depth, cfg.depth)}",
             f"- Số nhánh chính: {branch_text}",
             f"- Mật độ nội dung: {DENSITY_OPTIONS.get(cfg.content_density, cfg.content_density)}",
+            wb_line,
         ]
         if cfg.extra_instructions.strip():
             config_lines.append(f"- Ghi chú thêm: {cfg.extra_instructions.strip()}")

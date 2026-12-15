@@ -126,7 +126,7 @@ class MindmapImportService:
             theme_id=theme_id,
         )
         self._mm_svc.save_mindmap_state(
-            mm.id, nodes, root_id, vs, title=doc.title
+            mm.id, nodes, root_id, vs, title=doc.title, word_bank=doc.word_bank
         )
         self._mm_svc.create_version_snapshot(mm.id, label="Import từ AI JSON")
         return mm.id
@@ -145,7 +145,12 @@ class MindmapImportService:
             connector_style=agg.view_state.connector_style,
         )
         self._mm_svc.save_mindmap_state(
-            target_mindmap_id, nodes, root_id, vs, title=doc.title
+            target_mindmap_id,
+            nodes,
+            root_id,
+            vs,
+            title=doc.title,
+            word_bank=doc.word_bank,
         )
         self._mm_svc.create_version_snapshot(target_mindmap_id, label="Replace từ AI JSON")
         return target_mindmap_id
@@ -217,7 +222,8 @@ class MindmapImportService:
                 next_order += 1
 
         agg.view_state.expanded_ids.add(parent_id)
+        merged_wb = (list(agg.word_bank) + list(doc.word_bank)) if doc.word_bank else None
         self._mm_svc.save_mindmap_state(
-            target_mindmap_id, nodes, agg.root_node_id, agg.view_state
+            target_mindmap_id, nodes, agg.root_node_id, agg.view_state, word_bank=merged_wb
         )
         return target_mindmap_id

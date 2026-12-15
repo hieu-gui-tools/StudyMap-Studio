@@ -172,7 +172,9 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
         initial_source_text="Khuếch tán qua màng phế nang mao mạch.",
     )
     qtbot.addWidget(ai_dlg)
+    assert ai_dlg.include_wordbank_chk.isChecked() is True
     assert "Trao đổi khí" in ai_dlg.prompt_preview.toPlainText()
+    assert "word_bank" in ai_dlg.prompt_preview.toPlainText()
     ai_dlg.json_edit.setPlainText(
         json.dumps(
             {
@@ -302,17 +304,35 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     rp._toggle_single_hint(second_slot.node_id)
     assert not rp._slot_hint_labels[second_slot.node_id].isVisible()
 
-    # Word Bank toggle + live filtering when typing into active blank
+    # Word Bank toggle + responsive height clamping + click expand + focus-out collapse + AI merge
     rp.s2_wordbank_btn.setChecked(True)
-    qtbot.wait(10)
+    qtbot.wait(20)
     assert rp.s2_wordbank_card.isVisible()
+    assert rp._wordbank_expanded is False
+    assert rp._s2_wordbank_scroll.maximumHeight() <= 72
     assert rp._s2_wordbank_layout.count() >= 1
     assert len(rp._wordbank_pills) >= 2
 
+    # Expand shows more space; focusing a blank auto-collapses it back down cleanly
+    rp._set_wordbank_expanded(True)
+    qtbot.wait(10)
+    assert rp._wordbank_expanded is True
     rp._focus_fill_slot(second_slot.node_id)
     second_edit = rp._slot_blank_inputs[second_slot.node_id][0]
-    qtbot.wait(10)
+    qtbot.wait(15)
+    assert rp._wordbank_expanded is False
+    assert rp._s2_wordbank_scroll.maximumHeight() <= 72
     assert all(not pill.isHidden() for _t, _tn, pill in rp._wordbank_pills)
+
+    # Saving AI Word Bank terms merges AI distractors with auto terms
+    rp._apply_saved_ai_wordbank(["Tác nhân gây nhiễu AI Alpha", "Chỉ số AI Beta"])
+    qtbot.wait(15)
+    assert rp._wb_ai_extra_count >= 2
+    assert any(t == "Tác nhân gây nhiễu AI Alpha" for t, _tn, _p in rp._wordbank_pills)
+    assert "AI +" in rp._wordbank_default_title()
+    rp._focus_fill_slot(second_slot.node_id)
+    qtbot.wait(10)
+    assert rp._wordbank_expanded is False
 
     sample_term, sample_norm, _ = rp._wordbank_pills[-1]
     sample_query = sample_term.split()[0]

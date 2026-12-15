@@ -38,12 +38,14 @@ from study_map_studio.learning.structure_recall import (
     FillCheckResult,
     StructureCheckResult,
     build_ai_review_prompt,
+    build_ai_wordbank_prompt,
     build_fill_slots,
     depth_level_label,
     evaluate_fill_answers,
     evaluate_structure,
     extract_target_subtree,
     format_offline_report_markdown,
+    parse_ai_wordbank_response,
     render_feedback_html,
     render_filled_sentence,
 )
@@ -218,6 +220,77 @@ class _PasteAIResponseDialog(QDialog):
             self.editor.setPlainText(cb.text())
 
 
+class _AIWordBankDialog(QDialog):
+    """Offline-first dialog to copy an AI Word Bank prompt and paste/save generated terms."""
+
+    def __init__(self, prompt_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("🤖 Nhờ AI tạo Ngân hàng từ Cloze")
+        self.resize(640, 480)
+        self.clear_requested = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        lay.addWidget(QLabel("1. Sao chép Prompt dưới đây gửi cho ChatGPT / Claude / Gemini:"))
+        self.prompt_view = QPlainTextEdit(prompt_text)
+        self.prompt_view.setReadOnly(True)
+        self.prompt_view.setMaximumHeight(145)
+        lay.addWidget(self.prompt_view)
+
+        cp_row = QHBoxLayout()
+        cp_btn = QPushButton("📋 Copy Prompt")
+        cp_btn.clicked.connect(self._copy_prompt)
+        cp_row.addWidget(cp_btn)
+        cp_row.addStretch(1)
+        lay.addLayout(cp_row)
+
+        lay.addWidget(QLabel("2. Dán kết quả JSON (hoặc danh sách từ) do AI trả về vào đây:"))
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText('Ví dụ: {"word_bank": [...], "distractors": [...]}')
+        lay.addWidget(self.editor, 1)
+
+        row = QHBoxLayout()
+        paste_btn = QPushButton("📋 Dán từ Clipboard")
+        paste_btn.clicked.connect(self._paste_cb)
+        row.addWidget(paste_btn)
+
+        clear_btn = QPushButton("↺ Xóa từ AI (Chỉ tự động)")
+        clear_btn.setToolTip("Xóa danh sách từ AI đã lưu và chỉ dùng từ trích xuất tự động từ Mindmap")
+        clear_btn.clicked.connect(self._request_clear)
+        row.addWidget(clear_btn)
+        row.addStretch(1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("✅ Áp dụng & Lưu")
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("Hủy")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        row.addWidget(buttons)
+        lay.addLayout(row)
+
+    def _copy_prompt(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self.prompt_view.toPlainText())
+
+    def _paste_cb(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None and cb.text().strip():
+            self.editor.setPlainText(cb.text())
+
+    def _request_clear(self) -> None:
+        self.clear_requested = True
+        self.accept()
+
+
 class StructureRecallWidget(QWidget):
     """Interactive 2-stage recall studio:
     Stage 1 — Remember & build Mindmap branch structure (check by depth 1/2/3/All).
@@ -252,9 +325,18 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_levels: dict[str, int] = {}
         self._slot_cards: dict[str, QFrame] = {}
         self._wordbank_pills: list[tuple[str, str, QPushButton]] = []
+        self._wordbank_expanded: bool = False
+        self._wb_auto_count: int = 0
+        self._wb_ai_extra_count: int = 0
         self._active_blank_edit: QLineEdit | None = None
         self._syncing_s1_label = False
         self._ai_task_name = "structure_recall_ai_review"
+        self._ai_wb_task_name = "structure_recall_ai_wordbank"
+        app_inst = QApplication.instance()
+        self._focus_conn_connected = False
+        if app_inst is not None:
+            app_inst.focusChanged.connect(self._on_app_focus_changed)
+            self._focus_conn_connected = True
 
         outer = QVBoxLayout(self)
         self._outer_layout = outer
@@ -660,24 +742,75 @@ class StructureRecallWidget(QWidget):
         # Collapsible Word Bank Card
         self.s2_wordbank_card = QFrame()
         self.s2_wordbank_card.setObjectName("SubCard")
+        self.s2_wordbank_card.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.s2_wordbank_card.setVisible(False)
+        self.s2_wordbank_card.setProperty("isWordBankArea", True)
         wb_lay = QVBoxLayout(self.s2_wordbank_card)
         wb_lay.setContentsMargins(10, 8, 10, 8)
         wb_lay.setSpacing(6)
         wb_hdr = QHBoxLayout()
         wb_hdr.setSpacing(6)
-        self.s2_wb_title_lbl = QLabel("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+        self.s2_wb_title_lbl = QLabel(
+            "🎲 Ngân hàng từ (Tự động) — bấm để mở rộng hoặc chọn 🤖 AI tạo từ:"
+        )
         self.s2_wb_title_lbl.setObjectName("mutedLabel")
+        self.s2_wb_title_lbl.setWordWrap(True)
+        self.s2_wb_title_lbl.setProperty("isWordBankArea", True)
         wb_hdr.addWidget(self.s2_wb_title_lbl, 1)
+
+        self.s2_wb_ai_btn = QPushButton("🤖 AI tạo từ")
+        self.s2_wb_ai_btn.setFixedHeight(26)
+        self.s2_wb_ai_btn.setToolTip(
+            "Nhờ AI tạo thêm cụm từ khóa & từ gây nhiễu sát nghĩa chuyên ngành"
+        )
+        self.s2_wb_ai_btn.clicked.connect(self._request_ai_wordbank)
+        wb_hdr.addWidget(self.s2_wb_ai_btn)
+
+        self.s2_wb_expand_btn = QPushButton("⤢")
+        self.s2_wb_expand_btn.setProperty("compactIcon", True)
+        self.s2_wb_expand_btn.setFixedHeight(26)
+        self.s2_wb_expand_btn.setToolTip("Mở rộng / thu gọn Ngân hàng từ")
+        self.s2_wb_expand_btn.clicked.connect(
+            lambda: self._set_wordbank_expanded(not self._wordbank_expanded)
+        )
+        wb_hdr.addWidget(self.s2_wb_expand_btn)
+
         self.s2_wb_shuffle_btn = QPushButton("🔀 Trộn")
         self.s2_wb_shuffle_btn.setFixedHeight(26)
         self.s2_wb_shuffle_btn.setToolTip("Xáo trộn lại thứ tự các cụm từ")
         self.s2_wb_shuffle_btn.clicked.connect(self._rebuild_wordbank_pills)
         wb_hdr.addWidget(self.s2_wb_shuffle_btn)
         wb_lay.addLayout(wb_hdr)
+
+        self._s2_wordbank_scroll = QScrollArea()
+        self._s2_wordbank_scroll.setWidgetResizable(True)
+        self._s2_wordbank_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._s2_wordbank_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._s2_wordbank_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._s2_wordbank_scroll.setProperty("isWordBankArea", True)
+        self._s2_wordbank_scroll.viewport().setProperty("isWordBankArea", True)
+
         self._s2_wordbank_host = QWidget()
+        self._s2_wordbank_host.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._s2_wordbank_host.setProperty("isWordBankArea", True)
         self._s2_wordbank_layout = FlowLayout(self._s2_wordbank_host, h_spacing=6, v_spacing=6)
-        wb_lay.addWidget(self._s2_wordbank_host)
+        self._s2_wordbank_scroll.setWidget(self._s2_wordbank_host)
+        self._s2_wordbank_scroll.setFixedHeight(72)
+        wb_lay.addWidget(self._s2_wordbank_scroll)
+
+        for wb_w in (
+            self.s2_wordbank_card,
+            self.s2_wb_title_lbl,
+            self._s2_wordbank_scroll,
+            self._s2_wordbank_scroll.viewport(),
+            self._s2_wordbank_host,
+        ):
+            wb_w.installEventFilter(self)
+
         self._s2_wb_empty_lbl = QLabel("")
         self._s2_wb_empty_lbl.setObjectName("mutedLabel")
         self._s2_wb_empty_lbl.setVisible(False)
@@ -775,6 +908,7 @@ class StructureRecallWidget(QWidget):
         self._s2_answers.clear()
         self._s2_blank_answers.clear()
         self._slot_hint_levels.clear()
+        self._wordbank_expanded = False
         self._active_blank_edit = None
         self.mm_title_lbl.setText(agg.title)
         self.mm_title_lbl.setToolTip(agg.title)
@@ -789,6 +923,9 @@ class StructureRecallWidget(QWidget):
         self._s2_answers.clear()
         self._s2_blank_answers.clear()
         self._slot_hint_levels.clear()
+        self._wordbank_expanded = False
+        self._wb_auto_count = 0
+        self._wb_ai_extra_count = 0
         self._active_blank_edit = None
         self.mm_title_lbl.setText("Không có Mindmap phù hợp")
         self.s1_ctrl.clear_document()
@@ -797,7 +934,9 @@ class StructureRecallWidget(QWidget):
         self._wordbank_pills.clear()
         _safe_clear_layout(self._s2_wordbank_layout)
         self._s2_wb_empty_lbl.setVisible(False)
-        self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+        self.s2_wb_title_lbl.setText(
+            "🎲 Ngân hàng từ (Tự động) — bấm để mở rộng hoặc chọn 🤖 AI tạo từ:"
+        )
         self._render_empty_feedback()
 
     def sync_nav_buttons(self, can_prev: bool, can_next: bool) -> None:
@@ -837,6 +976,11 @@ class StructureRecallWidget(QWidget):
         if self._agg is not None:
             QTimer.singleShot(25, self.fit_active_canvas)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "s2_wordbank_card") and self.s2_wordbank_card.isVisible():
+            self._update_wordbank_height()
+
     def set_expanded_mode(self, expanded: bool) -> None:
         if expanded:
             self._outer_layout.setContentsMargins(4, 4, 4, 4)
@@ -870,6 +1014,15 @@ class StructureRecallWidget(QWidget):
 
     def cleanup(self) -> None:
         self._ctx.coordinator.release_task(self._ai_task_name)
+        self._ctx.coordinator.release_task(self._ai_wb_task_name)
+        if self._focus_conn_connected:
+            app_inst = QApplication.instance()
+            if app_inst is not None:
+                try:
+                    app_inst.focusChanged.disconnect(self._on_app_focus_changed)
+                except Exception:
+                    pass
+            self._focus_conn_connected = False
 
     def _is_dark(self) -> bool:
         return normalize_theme_name(self._ctx.config.get("theme", "light")) == "dark"
@@ -1161,12 +1314,63 @@ class StructureRecallWidget(QWidget):
         else:
             edit.setStyleSheet("")
 
+    def _wordbank_default_title(self) -> str:
+        if self._wb_ai_extra_count > 0:
+            return f"🎲 Ngân hàng từ (Tự động + AI +{self._wb_ai_extra_count} từ) — bấm để mở rộng:"
+        return "🎲 Ngân hàng từ (Tự động) — bấm để mở rộng hoặc chọn 🤖 AI tạo từ:"
+
+    def _on_app_focus_changed(self, _old: QWidget | None, new: QWidget | None) -> None:
+        if not self._wordbank_expanded or not self.s2_wordbank_card.isVisible():
+            return
+        if new is None or (
+            new is not self.s2_wordbank_card and not self.s2_wordbank_card.isAncestorOf(new)
+        ):
+            self._set_wordbank_expanded(False)
+
+    def _set_wordbank_expanded(self, expanded: bool) -> None:
+        flag = bool(expanded)
+        if self._wordbank_expanded == flag:
+            self._update_wordbank_height()
+            return
+        self._wordbank_expanded = flag
+        self.s2_wb_expand_btn.setText("⤡" if flag else "⤢")
+        self.s2_wb_expand_btn.setToolTip(
+            "Thu gọn Ngân hàng từ" if flag else "Mở rộng xem tất cả từ"
+        )
+        self._update_wordbank_height()
+
+    def _update_wordbank_height(self) -> None:
+        avail_w = (
+            self._s2_wordbank_scroll.viewport().width()
+            or (self.s2_wordbank_card.width() - 28)
+            or 380
+        )
+        avail_w = max(240, avail_w)
+        content_h = self._s2_wordbank_layout.heightForWidth(avail_w)
+        if content_h <= 0:
+            self._s2_wordbank_scroll.setFixedHeight(0)
+            return
+        if self._wordbank_expanded:
+            max_exp = max(160, int(max(360, self.height()) * 0.42))
+            target_h = min(content_h + 10, max_exp)
+        else:
+            target_h = min(content_h + 6, 72)
+        self._s2_wordbank_scroll.setFixedHeight(max(0, target_h))
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if isinstance(watched, QLineEdit) and event.type() == QEvent.Type.FocusIn:
+        ev_type = event.type()
+        if isinstance(watched, QLineEdit) and ev_type == QEvent.Type.FocusIn:
             if watched.property("slotNodeId"):
                 self._active_blank_edit = watched
                 if self.s2_wordbank_card.isVisible():
                     self._filter_wordbank_pills(watched.text())
+                    self._set_wordbank_expanded(False)
+        elif watched.property("isWordBankArea"):
+            if ev_type in (QEvent.Type.MouseButtonPress, QEvent.Type.FocusIn):
+                if self.s2_wordbank_card.isVisible():
+                    self._set_wordbank_expanded(True)
+                    if ev_type == QEvent.Type.MouseButtonPress:
+                        self.s2_wordbank_card.setFocus(Qt.FocusReason.MouseFocusReason)
         return super().eventFilter(watched, event)
 
     def _on_stage2_mode_changed(self, _index: int = 0) -> None:
@@ -1179,7 +1383,12 @@ class StructureRecallWidget(QWidget):
     def _toggle_wordbank(self, checked: bool) -> None:
         self.s2_wordbank_card.setVisible(checked)
         if checked:
+            self._wordbank_expanded = False
+            self.s2_wb_expand_btn.setText("⤢")
             self._rebuild_wordbank_pills()
+            QTimer.singleShot(0, self._update_wordbank_height)
+        else:
+            self._wordbank_expanded = False
 
     def _rebuild_wordbank_pills(self) -> None:
         self._wordbank_pills.clear()
@@ -1203,11 +1412,24 @@ class StructureRecallWidget(QWidget):
                         seen.add(key)
                         terms.append(ans)
 
+        self._wb_auto_count = len(terms)
+        ai_terms = list(self._agg.word_bank) if self._agg is not None else []
+        extra_count = 0
+        for raw_t in ai_terms:
+            ans = raw_t.strip()
+            key = ans.casefold()
+            if ans and key not in seen:
+                seen.add(key)
+                terms.append(ans)
+                extra_count += 1
+        self._wb_ai_extra_count = extra_count
+
         if not terms:
             empty_lbl = QLabel("Chưa có cụm từ gợi ý trong phạm vi đang chọn.")
             empty_lbl.setObjectName("mutedLabel")
             self._s2_wordbank_layout.addWidget(empty_lbl)
-            self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+            self.s2_wb_title_lbl.setText(self._wordbank_default_title())
+            self._update_wordbank_height()
             return
 
         shuffled = list(terms)
@@ -1225,6 +1447,7 @@ class StructureRecallWidget(QWidget):
 
     def _filter_wordbank_pills(self, query: str) -> None:
         if not self._wordbank_pills:
+            self._update_wordbank_height()
             return
         q = query.strip()
         total = len(self._wordbank_pills)
@@ -1232,9 +1455,10 @@ class StructureRecallWidget(QWidget):
             for _term, _term_norm, pill in self._wordbank_pills:
                 pill.setVisible(True)
             self._s2_wb_empty_lbl.setVisible(False)
-            self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+            self.s2_wb_title_lbl.setText(self._wordbank_default_title())
             self._s2_wordbank_layout.invalidate()
             self._s2_wordbank_host.updateGeometry()
+            self._update_wordbank_height()
             self.s2_wordbank_card.updateGeometry()
             return
 
@@ -1272,6 +1496,7 @@ class StructureRecallWidget(QWidget):
 
         self._s2_wordbank_layout.invalidate()
         self._s2_wordbank_host.updateGeometry()
+        self._update_wordbank_height()
         self.s2_wordbank_card.updateGeometry()
 
     def _insert_wordbank_term(self, term: str, pill: QPushButton | None = None) -> None:
@@ -1302,8 +1527,104 @@ class StructureRecallWidget(QWidget):
         if self.s2_wordbank_card.isVisible():
             if moved and self._active_blank_edit is not None:
                 self._filter_wordbank_pills(self._active_blank_edit.text())
+                self._set_wordbank_expanded(False)
             else:
                 self._filter_wordbank_pills("")
+                self._set_wordbank_expanded(False)
+
+    def _request_ai_wordbank(self) -> None:
+        if self._agg is None or not self._s2_slots:
+            return
+        auto_terms = [
+            b.answer.strip()
+            for slot in self._s2_slots
+            for b in slot.cloze_blanks
+            if b.answer.strip()
+        ]
+        prompt_text = build_ai_wordbank_prompt(
+            self._agg.title,
+            self._max_depth,
+            self._s2_slots,
+            existing_terms=auto_terms,
+        )
+        cfg = AIProviderConfig(
+            provider=str(self._ctx.config.get("ai_provider", "none")),
+            api_key=str(self._ctx.config.get("ai_api_key", "")),
+            base_url=str(self._ctx.config.get("ai_base_url", "")),
+            model=str(self._ctx.config.get("ai_model", "")),
+        )
+        if not cfg.is_configured():
+            self._open_ai_wordbank_dialog(prompt_text)
+            return
+
+        stop_evt = self._ctx.coordinator.try_acquire_task(self._ai_wb_task_name)
+        if stop_evt is None:
+            return
+
+        self.s2_wb_ai_btn.setEnabled(False)
+        self.s2_score_lbl.setText("🤖 Đang nhờ AI tạo Ngân hàng từ & từ gây nhiễu...")
+
+        def _task(_evt, _emit_prog):
+            return invoke_ai_provider(cfg, prompt_text)
+
+        worker = BackgroundWorker(_task, stop_event=stop_evt)
+        worker.signals.finished.connect(self._on_ai_wordbank_success)
+        worker.signals.error.connect(lambda err: self._on_ai_wordbank_error(err, prompt_text))
+        QThreadPool.globalInstance().start(worker)
+
+    def _apply_saved_ai_wordbank(self, terms: list[str]) -> None:
+        if self._agg is None:
+            return
+        cleaned = self._ctx.mindmap_service.save_mindmap_word_bank(self._agg.mindmap_id, terms)
+        self._agg.word_bank = cleaned
+        if not self.s2_wordbank_btn.isChecked():
+            self.s2_wordbank_btn.setChecked(True)
+        else:
+            self._rebuild_wordbank_pills()
+        self._set_wordbank_expanded(True)
+
+    def _on_ai_wordbank_success(self, response_text: str) -> None:
+        self._ctx.coordinator.release_task(self._ai_wb_task_name)
+        self.s2_wb_ai_btn.setEnabled(True)
+        terms = parse_ai_wordbank_response(str(response_text))
+        if not terms:
+            self.s2_score_lbl.setText("⚠️ AI trả về chưa đúng định dạng danh sách từ")
+            return
+        self._apply_saved_ai_wordbank(terms)
+        self.s2_score_lbl.setText(f"🤖 Đã lưu Ngân hàng từ AI (+{self._wb_ai_extra_count} từ mới)")
+
+    def _on_ai_wordbank_error(self, err_msg: str, prompt_text: str) -> None:
+        self._ctx.coordinator.release_task(self._ai_wb_task_name)
+        self.s2_wb_ai_btn.setEnabled(True)
+        self.s2_score_lbl.setText("⚠️ Không gọi được AI API — dùng chế độ Copy Prompt")
+        QMessageBox.information(
+            self,
+            "Chuyển sang chế độ Copy Prompt",
+            f"Không thể gọi AI API trực tiếp ({err_msg}).\nBạn có thể copy Prompt miễn phí trong hộp thoại vừa mở.",
+        )
+        self._open_ai_wordbank_dialog(prompt_text)
+
+    def _open_ai_wordbank_dialog(self, prompt_text: str) -> None:
+        dlg = _AIWordBankDialog(prompt_text, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dlg.clear_requested:
+            self._apply_saved_ai_wordbank([])
+            self.s2_score_lbl.setText("↺ Đã xóa từ AI — chỉ dùng Ngân hàng từ tự động")
+            return
+        raw = dlg.editor.toPlainText().strip()
+        if not raw:
+            return
+        terms = parse_ai_wordbank_response(raw)
+        if not terms:
+            QMessageBox.warning(
+                self,
+                "Không tách được từ",
+                "Không nhận diện được danh sách từ từ nội dung bạn dán. Hãy dán JSON hoặc danh sách mỗi dòng một cụm từ.",
+            )
+            return
+        self._apply_saved_ai_wordbank(terms)
+        self.s2_score_lbl.setText(f"🤖 Đã lưu Ngân hàng từ AI (+{self._wb_ai_extra_count} từ mới)")
 
     def _focus_next_blank(self, node_id: str, blank_idx: int) -> bool:
         ordered: list[QLineEdit] = []
@@ -1612,6 +1933,7 @@ class StructureRecallWidget(QWidget):
             self._active_blank_edit = edit
             if self.s2_wordbank_card.isVisible():
                 self._filter_wordbank_pills(edit.text())
+                self._set_wordbank_expanded(False)
 
     def _apply_hint_level(self, slot: BranchFillSlot, level: int) -> None:
         lbl = self._slot_hint_labels.get(slot.node_id)
