@@ -84,6 +84,7 @@ import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.MindmapNode
 import com.studymap.android.ui.theme.MindmapThemeSpec
 import com.studymap.android.ui.theme.MindmapThemes
+import com.studymap.android.ui.viewmodel.ActiveLessonTab
 import com.studymap.android.ui.viewmodel.StudyMapUiState
 import kotlin.math.max
 import kotlin.math.min
@@ -95,6 +96,7 @@ fun MindmapViewerScreen(
     lesson: LessonRecord,
     state: StudyMapUiState,
     onBack: () -> Unit,
+    onSelectTab: (ActiveLessonTab) -> Unit,
     onToggleExpand: (String) -> Unit,
     onCollapseAll: () -> Unit,
     onExpandLevel: (Int) -> Unit,
@@ -185,35 +187,37 @@ fun MindmapViewerScreen(
                             tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = { showSearchBar = !showSearchBar }) {
-                        Icon(Icons.Default.Search, contentDescription = "Tìm node")
-                    }
-                    IconButton(onClick = onToggleHideReveal) {
-                        Icon(
-                            if (state.hideRevealMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Chế độ Ẩn/Lộ ý",
-                            tint = if (state.hideRevealMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showThemeMenu = true }) {
-                            Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap toàn cục")
+                    if (state.activeLessonTab == ActiveLessonTab.MINDMAP) {
+                        IconButton(onClick = { showSearchBar = !showSearchBar }) {
+                            Icon(Icons.Default.Search, contentDescription = "Tìm node")
                         }
-                        DropdownMenu(expanded = showThemeMenu, onDismissRequest = { showThemeMenu = false }) {
-                            MindmapThemes.all.forEach { th ->
-                                val active = th.id == state.globalThemeId
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (active) "✓ ${th.name}" else th.name,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                        )
-                                    },
-                                    onClick = {
-                                        showThemeMenu = false
-                                        onSelectTheme(th.id)
-                                    },
-                                )
+                        IconButton(onClick = onToggleHideReveal) {
+                            Icon(
+                                if (state.hideRevealMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Chế độ Ẩn/Lộ ý",
+                                tint = if (state.hideRevealMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showThemeMenu = true }) {
+                                Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap toàn cục")
+                            }
+                            DropdownMenu(expanded = showThemeMenu, onDismissRequest = { showThemeMenu = false }) {
+                                MindmapThemes.all.forEach { th ->
+                                    val active = th.id == state.globalThemeId
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (active) "✓ ${th.name}" else th.name,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            showThemeMenu = false
+                                            onSelectTheme(th.id)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -281,7 +285,53 @@ fun MindmapViewerScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Progressive Level Controls
+            // Mode Switcher Bar: Mindmap Canvas | Cloze Fill Practice | Optional Display-Only Professor Explanation
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = state.activeLessonTab == ActiveLessonTab.MINDMAP,
+                    onClick = { onSelectTab(ActiveLessonTab.MINDMAP) },
+                    label = { Text("🗺️ Sơ đồ", fontWeight = FontWeight.SemiBold) },
+                )
+                FilterChip(
+                    selected = state.activeLessonTab == ActiveLessonTab.CLOZE_FILL,
+                    onClick = { onSelectTab(ActiveLessonTab.CLOZE_FILL) },
+                    label = { Text("✍️ Điền ý", fontWeight = FontWeight.SemiBold) },
+                )
+                if (lesson.document.explanations.isNotEmpty()) {
+                    FilterChip(
+                        selected = state.activeLessonTab == ActiveLessonTab.PROFESSOR,
+                        onClick = { onSelectTab(ActiveLessonTab.PROFESSOR) },
+                        label = { Text("🎓 Giải thích", fontWeight = FontWeight.SemiBold) },
+                    )
+                }
+            }
+
+            if (state.activeLessonTab == ActiveLessonTab.CLOZE_FILL) {
+                ClozePracticeContent(
+                    lesson = lesson,
+                    isDarkMode = state.isDarkMode,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else if (state.activeLessonTab == ActiveLessonTab.PROFESSOR && lesson.document.explanations.isNotEmpty()) {
+                ProfessorExplanationContent(
+                    explanations = lesson.document.explanations,
+                    isDarkMode = state.isDarkMode,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else {
+                // Progressive Level Controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -472,6 +522,7 @@ fun MindmapViewerScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

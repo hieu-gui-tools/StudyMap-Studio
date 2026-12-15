@@ -5,6 +5,7 @@ import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
 import com.studymap.android.model.MindmapDocument
 import com.studymap.android.model.MindmapNode
+import com.studymap.android.model.ProfessorExplanationItem
 import com.studymap.android.model.SourceRefItem
 import java.io.File
 import java.util.UUID
@@ -299,6 +300,35 @@ class LessonRepository(context: Context) {
                             ),
                         ),
                     ),
+                ),
+            ),
+            explanations = listOf(
+                ProfessorExplanationItem(
+                    key = "deep_mechanism:all",
+                    mode = "deep_mechanism",
+                    focusNodeId = "",
+                    focusTitle = "Sinh lý hô hấp — Toàn bài",
+                    contentMd = listOf(
+                        "# Bản chất gốc của Sinh lý hô hấp",
+                        "",
+                        "> **Quy luật xuyên suốt:** Mọi bước của hô hấp đều vận hành theo **bậc thang áp suất** (" + "$" + "P_1 \\rightarrow P_2$ hoặc $\\Delta P$) để giải bài toán: *đưa $" + "O_2$ vào tế bào và thải $" + "CO_2$ ra ngoài với năng lượng tối thiểu*.",
+                        "",
+                        "## 1. Thông khí phổi tuân theo Định luật Boyle ($" + "P \\cdot V = \\text{hằng số}$)",
+                        "- Khi cơ hoành hạ xuống ($1.5\\text{ cm}$ chiếm $70\\%$ thể tích) và cơ liên sườn ngoài nâng sườn lên → thể tích lồng ngực tăng → áp suất phế nang giảm thấp hơn khí quyển → khí tự tràn vào phổi.",
+                        "- **Mẹo không học vẹt:** Hít vào bình thường *tốn công* (co cơ chủ động); thở ra bình thường chỉ cần thả lỏng (thụ động nhờ lực đàn hồi phổi).",
+                        "",
+                        "## 2. Trao đổi khí qua màng tuân theo Định luật Fick",
+                        "- Khí chỉ khuếch tán thụ động từ nơi phân áp cao sang nơi phân áp thấp ($" + "O_2$: phế nang $\\rightarrow$ máu; $" + "CO_2$: máu $\\rightarrow$ phế nang).",
+                        "- Surfactant giảm sức căng bề mặt để các phế nang nhỏ không bị xẹp.",
+                        "",
+                        "## 3. Vận chuyển khí trong máu ($" + "O_2$ & $" + "CO_2$)",
+                        "| Khí | Dạng vận chuyển chính | Tỷ lệ | Cơ chế suy luận |",
+                        "|---|---|---|---|",
+                        "| $" + "O_2$ | Gắn Hemoglobin ($" + "HbO_2$) | $98.5\\%$ | Đường cong Barcroft lệch phải khi mô hoạt động mạnh ($\\uparrow CO_2$, $\\uparrow H^+$, $\\uparrow t^\\circ$) |",
+                        "| $" + "CO_2$ | Ion bicarbonat ($" + "HCO_3^-$) | $70\\%$ | $" + "CO_2 + H_2O \\rightleftharpoons H_2CO_3 \\rightleftharpoons H^+ + HCO_3^-$ |",
+                    ).joinToString("\n"),
+                    source = "pasted",
+                    updatedAt = "Bài giảng mẫu",
                 ),
             ),
         )

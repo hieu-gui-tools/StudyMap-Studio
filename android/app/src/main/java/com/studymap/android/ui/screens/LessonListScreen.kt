@@ -616,8 +616,9 @@ private fun LessonCard(
                 )
             }
             Spacer(Modifier.height(8.dp))
+            val profBadge = if (lesson.document.explanations.isNotEmpty()) " • 🎓 Giải thích" else ""
             Text(
-                "${lesson.document.root.children.size} ý chính • ${lesson.nodeCount} nodes • ${lesson.maxDepth + 1} tầng • Mở Mindmap ➜",
+                "${lesson.document.root.children.size} ý chính • ${lesson.nodeCount} nodes • ${lesson.maxDepth + 1} tầng$profBadge • Mở Mindmap ➜",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Medium,

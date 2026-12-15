@@ -141,6 +141,10 @@ def test_professor_explanations_persist_alongside_word_bank(app_ctx: AppContext)
     assert "deep_mechanism:all" in reloaded.ai_explanations
     assert "áp suất cao đến thấp" in reloaded.ai_explanations["deep_mechanism:all"]["content_md"]
 
+    exported = app_ctx.mindmap_service.export_schema_document(mm_id).model_dump(mode="json")
+    assert exported["word_bank"] == ["áp suất âm", "cơ hoành"]
+    assert "deep_mechanism:all" in exported["ai_explanations"]
+
     after_del = app_ctx.mindmap_service.delete_mindmap_explanation(mm_id, "deep_mechanism:all")
     assert "deep_mechanism:all" not in after_del
     reloaded2 = app_ctx.mindmap_service.load_mindmap(mm_id)

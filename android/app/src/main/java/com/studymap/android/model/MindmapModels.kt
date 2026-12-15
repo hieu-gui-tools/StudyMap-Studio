@@ -46,6 +46,17 @@ data class MindmapNode(
     }
 }
 
+@Serializable
+data class ProfessorExplanationItem(
+    val key: String,
+    val mode: String = "deep_mechanism",
+    val focusNodeId: String = "",
+    val focusTitle: String = "",
+    val contentMd: String = "",
+    val source: String = "ai",
+    val updatedAt: String = "",
+)
+
 data class MindmapDocument(
     val schemaVersion: String = "1.0",
     val title: String,
@@ -55,6 +66,8 @@ data class MindmapDocument(
     val outlineTitle: String = "",
     val orderIndex: Int = 0,
     val isFavorite: Boolean = false,
+    val wordBank: List<String> = emptyList(),
+    val explanations: List<ProfessorExplanationItem> = emptyList(),
 )
 
 @Serializable
@@ -105,6 +118,8 @@ data class StoredLessonFile(
     val importedAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
     val root: StoredMindmapNode,
+    val wordBank: List<String> = emptyList(),
+    val explanations: List<ProfessorExplanationItem> = emptyList(),
 )
 
 data class LessonRecord(

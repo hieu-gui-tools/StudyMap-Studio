@@ -239,11 +239,15 @@ object LessonMergeEngine {
                 val updatedOrder = rawDoc.orderIndex.takeIf { it > 0 }
                     ?: existing.orderIndex.takeIf { it > 0 }
                     ?: resolvedOrder
+                val mergedWordBank = incomingDoc.wordBank.ifEmpty { existing.document.wordBank }
+                val mergedExplanations = incomingDoc.explanations.ifEmpty { existing.document.explanations }
                 val updatedDoc = incomingDoc.copy(
                     root = preservedRoot,
                     outlineTitle = resolvedOutline,
                     orderIndex = updatedOrder,
                     isFavorite = mergedFav,
+                    wordBank = mergedWordBank,
+                    explanations = mergedExplanations,
                 )
                 val updatedRec = existing.copy(
                     title = updatedDoc.title,
@@ -292,6 +296,12 @@ object LessonMergeEngine {
         if (newDoc.outlineTitle.isNotBlank() &&
             newDoc.outlineTitle.trim() != oldDoc.outlineTitle.trim()
         ) {
+            return false
+        }
+        if (newDoc.wordBank.isNotEmpty() && newDoc.wordBank != oldDoc.wordBank) {
+            return false
+        }
+        if (newDoc.explanations.isNotEmpty() && newDoc.explanations != oldDoc.explanations) {
             return false
         }
         return isNodeContentSame(oldDoc.root, newDoc.root)

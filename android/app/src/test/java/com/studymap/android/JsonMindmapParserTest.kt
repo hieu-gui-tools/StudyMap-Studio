@@ -217,4 +217,56 @@ class JsonMindmapParserTest {
         assertEquals(5, roundTripped.orderIndex)
         assertTrue(roundTripped.isFavorite)
     }
+
+    @Test
+    fun parseAndStore_preservesWordBankAndProfessorExplanations() {
+        val raw = """
+            {
+              "schema_version": "1.0",
+              "title": "Sinh lý hô hấp",
+              "subject": "Sinh lý học",
+              "word_bank": ["cơ hoành", "áp suất âm", "Cơ hoành"],
+              "ai_explanations": {
+                "deep_mechanism:all": {
+                  "mode": "deep_mechanism",
+                  "focus_node_id": "",
+                  "focus_title": "Toàn bài",
+                  "content_md": "## Cơ chế\nKhông khí đi theo chiều gradient áp suất.",
+                  "source": "pasted",
+                  "updated_at": "15/12/2026"
+                }
+              },
+              "root": {
+                "id": "r1",
+                "title": "Sinh lý hô hấp",
+                "children": []
+              }
+            }
+        """.trimIndent()
+
+        val doc = JsonMindmapParser.parseImportPayload(raw).documents.single()
+        assertEquals(listOf("cơ hoành", "áp suất âm"), doc.wordBank)
+        assertEquals(1, doc.explanations.size)
+        assertEquals("deep_mechanism", doc.explanations[0].mode)
+        assertTrue(doc.explanations[0].contentMd.contains("gradient áp suất"))
+
+        val rec = LessonRecord(
+            id = "id_prof",
+            title = doc.title,
+            subject = "Sinh lý học",
+            description = "",
+            status = LessonStatus.NOT_STARTED,
+            isFavorite = false,
+            themeId = "ocean_blue",
+            expandedNodeIds = emptySet(),
+            sourceFileName = "test.json",
+            importedAtMillis = 1L,
+            updatedAtMillis = 2L,
+            document = doc,
+        )
+        val decoded = JsonMindmapParser.decodeStoredLesson(JsonMindmapParser.encodeStoredLesson(rec))
+        assertEquals(listOf("cơ hoành", "áp suất âm"), decoded.document.wordBank)
+        assertEquals(1, decoded.document.explanations.size)
+        assertEquals("Toàn bài", decoded.document.explanations[0].focusTitle)
+    }
 }

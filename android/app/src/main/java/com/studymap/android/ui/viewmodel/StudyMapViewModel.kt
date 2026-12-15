@@ -23,6 +23,12 @@ enum class LessonListFilter {
     STARRED,
 }
 
+enum class ActiveLessonTab {
+    MINDMAP,
+    CLOZE_FILL,
+    PROFESSOR,
+}
+
 data class SubjectSummary(
     val name: String,
     val lessonCount: Int,
@@ -55,6 +61,7 @@ data class StudyMapUiState(
     val isDarkMode: Boolean = false,
     val globalThemeId: String = "ocean_blue",
     val activeLessonId: String? = null,
+    val activeLessonTab: ActiveLessonTab = ActiveLessonTab.MINDMAP,
     val activePlaylistIds: List<String> = emptyList(),
     val expandedNodeIds: Set<String> = emptySet(),
     val selectedNodeId: String? = null,
@@ -425,9 +432,16 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         // Always open mindmaps starting cleanly at Level 1 (Root + Level 1 children only)
         val level1Exp = HorizontalTreeLayoutEngine.computeExpandToLevel(lesson.document.root, 1)
         _state.update { st ->
+            val preservedTab = when {
+                !preservePlaylist -> ActiveLessonTab.MINDMAP
+                st.activeLessonTab == ActiveLessonTab.PROFESSOR && lesson.document.explanations.isEmpty() ->
+                    ActiveLessonTab.MINDMAP
+                else -> st.activeLessonTab
+            }
             st.copy(
                 lessons = st.lessons.map { if (it.id == lesson.id) lesson else it },
                 activeLessonId = lessonId,
+                activeLessonTab = preservedTab,
                 activePlaylistIds = playlist,
                 expandedNodeIds = level1Exp,
                 selectedNodeId = lesson.document.root.id,
@@ -438,6 +452,12 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
                 inMapSearchIndex = 0,
             )
         }
+    }
+
+    fun setActiveLessonTab(tab: ActiveLessonTab) {
+        val active = _state.value.activeLesson ?: return
+        if (tab == ActiveLessonTab.PROFESSOR && active.document.explanations.isEmpty()) return
+        _state.update { it.copy(activeLessonTab = tab) }
     }
 
     fun openAdjacentLesson(delta: Int) {
@@ -467,6 +487,7 @@ class StudyMapViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 activeLessonId = null,
+                activeLessonTab = ActiveLessonTab.MINDMAP,
                 activePlaylistIds = emptyList(),
                 hideRevealMode = false,
                 maskedNodeIds = emptySet(),

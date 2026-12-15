@@ -875,6 +875,7 @@ class MindmapService:
             title=agg.title,
             description=agg.description,
             word_bank=list(agg.word_bank),
+            ai_explanations={k: dict(v) for k, v in agg.ai_explanations.items()},
             root=build_node(agg.root_node_id),
         )
 

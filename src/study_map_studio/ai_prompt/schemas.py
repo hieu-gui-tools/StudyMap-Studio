@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -43,6 +43,7 @@ class MindmapDocumentSchema(BaseModel):
     title: str = Field(min_length=1)
     description: str = ""
     word_bank: list[str] = Field(default_factory=list)
+    ai_explanations: dict[str, dict[str, Any]] = Field(default_factory=dict)
     root: MindmapNodeSchema
 
     @field_validator("word_bank")

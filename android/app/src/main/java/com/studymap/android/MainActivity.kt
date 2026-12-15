@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                                 lesson = active,
                                 state = state,
                                 onBack = { viewModel.closeMindmap() },
+                                onSelectTab = { viewModel.setActiveLessonTab(it) },
                                 onToggleExpand = { viewModel.toggleNodeExpand(it) },
                                 onCollapseAll = { viewModel.collapseAll() },
                                 onExpandLevel = { viewModel.expandToLevel(it) },

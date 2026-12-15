@@ -4,6 +4,7 @@ import com.studymap.android.model.LessonRecord
 import com.studymap.android.model.LessonStatus
 import com.studymap.android.model.MindmapDocument
 import com.studymap.android.model.MindmapNode
+import com.studymap.android.model.ProfessorExplanationItem
 import com.studymap.android.model.SourceRefItem
 import com.studymap.android.model.StoredLessonFile
 import com.studymap.android.model.StoredMindmapNode
@@ -166,6 +167,8 @@ object JsonMindmapParser {
             ?: fallbackOutlineTitle.ifBlank { extractOutlineFromDescription(desc) }
         val orderIndex = (obj["order_index"] as? JsonPrimitive)?.intOrNull ?: 0
         val isFavorite = (obj["is_favorite"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val wordBank = parseWordBank(obj["word_bank"])
+        val explanations = parseExplanations(obj["ai_explanations"])
 
         return MindmapDocument(
             schemaVersion = schemaVer,
@@ -176,7 +179,75 @@ object JsonMindmapParser {
             outlineTitle = docOutline,
             orderIndex = orderIndex,
             isFavorite = isFavorite,
+            wordBank = wordBank,
+            explanations = explanations,
         )
+    }
+
+    private fun parseWordBank(el: JsonElement?): List<String> {
+        val arr = el as? JsonArray ?: return emptyList()
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<String>()
+        for (item in arr) {
+            val s = (item as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val key = s.lowercase()
+            if (s.isNotEmpty() && seen.add(key)) {
+                result.add(s)
+            }
+        }
+        return result
+    }
+
+    private fun parseExplanations(el: JsonElement?): List<ProfessorExplanationItem> {
+        val out = mutableListOf<ProfessorExplanationItem>()
+        when (el) {
+            is JsonObject -> {
+                for ((key, v) in el) {
+                    val itemObj = v as? JsonObject ?: continue
+                    val contentMd = itemObj["content_md"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (contentMd.isEmpty()) continue
+                    out.add(
+                        ProfessorExplanationItem(
+                            key = key.trim().ifEmpty { "lecture_${out.size + 1}" },
+                            mode = itemObj["mode"]?.jsonPrimitive?.contentOrNull?.trim()
+                                ?.ifBlank { null } ?: "deep_mechanism",
+                            focusNodeId = itemObj["focus_node_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                            focusTitle = itemObj["focus_title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                            contentMd = contentMd,
+                            source = itemObj["source"]?.jsonPrimitive?.contentOrNull?.trim()
+                                ?.ifBlank { null } ?: "ai",
+                            updatedAt = itemObj["updated_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        ),
+                    )
+                }
+            }
+            is JsonArray -> {
+                el.forEachIndexed { idx, v ->
+                    val itemObj = v as? JsonObject ?: return@forEachIndexed
+                    val contentMd = itemObj["content_md"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (contentMd.isEmpty()) return@forEachIndexed
+                    val mode = itemObj["mode"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.ifBlank { null } ?: "deep_mechanism"
+                    val focusId = itemObj["focus_node_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val key = itemObj["key"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.ifBlank { null } ?: "$mode:${focusId.ifBlank { "all_${idx + 1}" }}"
+                    out.add(
+                        ProfessorExplanationItem(
+                            key = key,
+                            mode = mode,
+                            focusNodeId = focusId,
+                            focusTitle = itemObj["focus_title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                            contentMd = contentMd,
+                            source = itemObj["source"]?.jsonPrimitive?.contentOrNull?.trim()
+                                ?.ifBlank { null } ?: "ai",
+                            updatedAt = itemObj["updated_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        ),
+                    )
+                }
+            }
+            else -> Unit
+        }
+        return out
     }
 
     private fun parseNode(
@@ -252,6 +323,29 @@ object JsonMindmapParser {
             if (doc.outlineTitle.isNotBlank()) put("outline_title", doc.outlineTitle)
             if (doc.orderIndex > 0) put("order_index", doc.orderIndex)
             if (doc.isFavorite) put("is_favorite", true)
+            if (doc.wordBank.isNotEmpty()) {
+                put("word_bank", buildJsonArray { doc.wordBank.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (doc.explanations.isNotEmpty()) {
+                put(
+                    "ai_explanations",
+                    buildJsonObject {
+                        doc.explanations.forEach { exp ->
+                            put(
+                                exp.key,
+                                buildJsonObject {
+                                    put("mode", exp.mode)
+                                    put("focus_node_id", exp.focusNodeId)
+                                    put("focus_title", exp.focusTitle)
+                                    put("content_md", exp.contentMd)
+                                    put("source", exp.source)
+                                    put("updated_at", exp.updatedAt)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
             put("root", nodeToJson(doc.root))
         }
         return json.encodeToString(JsonElement.serializer(), rootJson)
@@ -305,6 +399,8 @@ object JsonMindmapParser {
             importedAtMillis = record.importedAtMillis,
             updatedAtMillis = record.updatedAtMillis,
             root = toStoredNode(record.document.root),
+            wordBank = record.document.wordBank,
+            explanations = record.document.explanations,
         )
         return json.encodeToString(StoredLessonFile.serializer(), stored)
     }
@@ -339,6 +435,8 @@ object JsonMindmapParser {
                 outlineTitle = resolvedOutline,
                 orderIndex = stored.orderIndex,
                 isFavorite = stored.isFavorite,
+                wordBank = stored.wordBank,
+                explanations = stored.explanations,
             ),
         )
     }
