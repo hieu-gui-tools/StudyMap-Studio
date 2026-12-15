@@ -55,6 +55,7 @@ from study_map_studio.services.mindmap_service import MindmapAggregate
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.themes.app_theme import normalize_theme_name
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
+from study_map_studio.utils.text import normalize_vi_search
 
 
 def _safe_clear_layout(layout: QLayout) -> None:
@@ -126,6 +127,9 @@ class FlowLayout(QLayout):
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize()
         for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
             size = size.expandedTo(item.minimumSize())
         m = self.contentsMargins()
         size += QSize(m.left() + m.right(), m.top() + m.bottom())
@@ -143,6 +147,9 @@ class FlowLayout(QLayout):
         row_height = 0
 
         for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
             hint = item.sizeHint()
             if current_row and x + hint.width() > max_right + 1:
                 rows.append(current_row)
@@ -244,6 +251,7 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_labels: dict[str, QLabel] = {}
         self._slot_hint_levels: dict[str, int] = {}
         self._slot_cards: dict[str, QFrame] = {}
+        self._wordbank_pills: list[tuple[str, str, QPushButton]] = []
         self._active_blank_edit: QLineEdit | None = None
         self._syncing_s1_label = False
         self._ai_task_name = "structure_recall_ai_review"
@@ -658,9 +666,9 @@ class StructureRecallWidget(QWidget):
         wb_lay.setSpacing(6)
         wb_hdr = QHBoxLayout()
         wb_hdr.setSpacing(6)
-        wb_title = QLabel("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
-        wb_title.setObjectName("mutedLabel")
-        wb_hdr.addWidget(wb_title, 1)
+        self.s2_wb_title_lbl = QLabel("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+        self.s2_wb_title_lbl.setObjectName("mutedLabel")
+        wb_hdr.addWidget(self.s2_wb_title_lbl, 1)
         self.s2_wb_shuffle_btn = QPushButton("🔀 Trộn")
         self.s2_wb_shuffle_btn.setFixedHeight(26)
         self.s2_wb_shuffle_btn.setToolTip("Xáo trộn lại thứ tự các cụm từ")
@@ -670,6 +678,10 @@ class StructureRecallWidget(QWidget):
         self._s2_wordbank_host = QWidget()
         self._s2_wordbank_layout = FlowLayout(self._s2_wordbank_host, h_spacing=6, v_spacing=6)
         wb_lay.addWidget(self._s2_wordbank_host)
+        self._s2_wb_empty_lbl = QLabel("")
+        self._s2_wb_empty_lbl.setObjectName("mutedLabel")
+        self._s2_wb_empty_lbl.setVisible(False)
+        wb_lay.addWidget(self._s2_wb_empty_lbl)
         f_lay.addWidget(self.s2_wordbank_card)
 
         self.s2_slots_scroll = QScrollArea()
@@ -782,7 +794,10 @@ class StructureRecallWidget(QWidget):
         self.s1_ctrl.clear_document()
         self.s2_ctrl.clear_document()
         self._clear_slot_widgets()
+        self._wordbank_pills.clear()
         _safe_clear_layout(self._s2_wordbank_layout)
+        self._s2_wb_empty_lbl.setVisible(False)
+        self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
         self._render_empty_feedback()
 
     def sync_nav_buttons(self, can_prev: bool, can_next: bool) -> None:
@@ -1150,6 +1165,8 @@ class StructureRecallWidget(QWidget):
         if isinstance(watched, QLineEdit) and event.type() == QEvent.Type.FocusIn:
             if watched.property("slotNodeId"):
                 self._active_blank_edit = watched
+                if self.s2_wordbank_card.isVisible():
+                    self._filter_wordbank_pills(watched.text())
         return super().eventFilter(watched, event)
 
     def _on_stage2_mode_changed(self, _index: int = 0) -> None:
@@ -1165,7 +1182,9 @@ class StructureRecallWidget(QWidget):
             self._rebuild_wordbank_pills()
 
     def _rebuild_wordbank_pills(self) -> None:
+        self._wordbank_pills.clear()
         _safe_clear_layout(self._s2_wordbank_layout)
+        self._s2_wb_empty_lbl.setVisible(False)
         terms: list[str] = []
         seen: set[str] = set()
         for slot in self._s2_slots:
@@ -1188,6 +1207,7 @@ class StructureRecallWidget(QWidget):
             empty_lbl = QLabel("Chưa có cụm từ gợi ý trong phạm vi đang chọn.")
             empty_lbl.setObjectName("mutedLabel")
             self._s2_wordbank_layout.addWidget(empty_lbl)
+            self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
             return
 
         shuffled = list(terms)
@@ -1198,6 +1218,61 @@ class StructureRecallWidget(QWidget):
             pill.setToolTip(f"Bấm để điền '{word}' vào ô đang chọn")
             pill.clicked.connect(lambda _c, w=word, btn=pill: self._insert_wordbank_term(w, btn))
             self._s2_wordbank_layout.addWidget(pill)
+            self._wordbank_pills.append((word, normalize_vi_search(word), pill))
+
+        active_q = self._active_blank_edit.text() if self._active_blank_edit is not None else ""
+        self._filter_wordbank_pills(active_q)
+
+    def _filter_wordbank_pills(self, query: str) -> None:
+        if not self._wordbank_pills:
+            return
+        q = query.strip()
+        total = len(self._wordbank_pills)
+        if not q:
+            for _term, _term_norm, pill in self._wordbank_pills:
+                pill.setVisible(True)
+            self._s2_wb_empty_lbl.setVisible(False)
+            self.s2_wb_title_lbl.setText("🎲 Bấm chọn cụm từ để điền nhanh vào ô trống đang chọn:")
+            self._s2_wordbank_layout.invalidate()
+            self._s2_wordbank_host.updateGeometry()
+            self.s2_wordbank_card.updateGeometry()
+            return
+
+        q_fold = q.casefold()
+        q_norm = normalize_vi_search(q)
+        q_tokens = [tok for tok in q_norm.split() if tok]
+        has_diacritics = q_fold != q_norm
+
+        # Match accented terms strictly when user types diacritics; fall back to unaccented if zero hits
+        accented_matches = (
+            [q_fold in term.casefold() for term, _tn, _p in self._wordbank_pills]
+            if has_diacritics
+            else []
+        )
+        if has_diacritics and any(accented_matches):
+            flags = accented_matches
+        else:
+            flags = [
+                (q_norm in term_norm) or (bool(q_tokens) and all(tok in term_norm for tok in q_tokens))
+                for _term, term_norm, _p in self._wordbank_pills
+            ]
+
+        matched_count = 0
+        for (_term, _tn, pill), is_hit in zip(self._wordbank_pills, flags, strict=True):
+            pill.setVisible(is_hit)
+            if is_hit:
+                matched_count += 1
+
+        self.s2_wb_title_lbl.setText(f"🔍 Lọc theo '{q}' ({matched_count}/{total} cụm từ):")
+        if matched_count == 0:
+            self._s2_wb_empty_lbl.setText(f"Không có cụm từ nào khớp với '{q}'.")
+            self._s2_wb_empty_lbl.setVisible(True)
+        else:
+            self._s2_wb_empty_lbl.setVisible(False)
+
+        self._s2_wordbank_layout.invalidate()
+        self._s2_wordbank_host.updateGeometry()
+        self.s2_wordbank_card.updateGeometry()
 
     def _insert_wordbank_term(self, term: str, pill: QPushButton | None = None) -> None:
         target = self._active_blank_edit
@@ -1223,10 +1298,14 @@ class StructureRecallWidget(QWidget):
         target.setText(term)
         if pill is not None:
             pill.setEnabled(False)
-        if nid:
-            self._focus_next_blank(nid, b_idx)
+        moved = self._focus_next_blank(nid, b_idx) if nid else False
+        if self.s2_wordbank_card.isVisible():
+            if moved and self._active_blank_edit is not None:
+                self._filter_wordbank_pills(self._active_blank_edit.text())
+            else:
+                self._filter_wordbank_pills("")
 
-    def _focus_next_blank(self, node_id: str, blank_idx: int) -> None:
+    def _focus_next_blank(self, node_id: str, blank_idx: int) -> bool:
         ordered: list[QLineEdit] = []
         current_pos = -1
         for slot in self._s2_slots:
@@ -1238,6 +1317,8 @@ class StructureRecallWidget(QWidget):
             nxt = ordered[current_pos + 1]
             nxt.setFocus()
             self._active_blank_edit = nxt
+            return True
+        return False
 
     def _clear_slot_widgets(self) -> None:
         self._slot_inputs.clear()
@@ -1503,8 +1584,12 @@ class StructureRecallWidget(QWidget):
 
         edits = self._slot_blank_inputs.get(node_id, [])
         if 0 <= blank_idx < len(edits):
+            self._active_blank_edit = edits[blank_idx]
             self._apply_blank_status_style(edits[blank_idx], "")
             edits[blank_idx].setToolTip(f"Ô trống [{blank_idx + 1}] — nhấn Enter để chuyển tiếp")
+
+        if self.s2_wordbank_card.isVisible():
+            self._filter_wordbank_pills(text)
 
         if node_id in self.s2_ctrl.nodes:
             self.s2_ctrl.nodes[node_id].title = (
@@ -1525,6 +1610,8 @@ class StructureRecallWidget(QWidget):
         if edit is not None:
             edit.setFocus()
             self._active_blank_edit = edit
+            if self.s2_wordbank_card.isVisible():
+                self._filter_wordbank_pills(edit.text())
 
     def _apply_hint_level(self, slot: BranchFillSlot, level: int) -> None:
         lbl = self._slot_hint_labels.get(slot.node_id)

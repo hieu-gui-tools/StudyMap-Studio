@@ -302,11 +302,44 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     rp._toggle_single_hint(second_slot.node_id)
     assert not rp._slot_hint_labels[second_slot.node_id].isVisible()
 
-    # Word Bank toggle + pill insertion
+    # Word Bank toggle + live filtering when typing into active blank
     rp.s2_wordbank_btn.setChecked(True)
     qtbot.wait(10)
     assert rp.s2_wordbank_card.isVisible()
     assert rp._s2_wordbank_layout.count() >= 1
+    assert len(rp._wordbank_pills) >= 2
+
+    rp._focus_fill_slot(second_slot.node_id)
+    second_edit = rp._slot_blank_inputs[second_slot.node_id][0]
+    qtbot.wait(10)
+    assert all(not pill.isHidden() for _t, _tn, pill in rp._wordbank_pills)
+
+    sample_term, sample_norm, _ = rp._wordbank_pills[-1]
+    sample_query = sample_term.split()[0]
+    second_edit.setText(sample_query)
+    qtbot.wait(10)
+    visible_pills = [t for t, _tn, p in rp._wordbank_pills if not p.isHidden()]
+    assert sample_term in visible_pills
+    if len(rp._wordbank_pills) > len(visible_pills):
+        assert len(visible_pills) < len(rp._wordbank_pills)
+
+    # Unaccented query still matches accented Vietnamese pill
+    ascii_tok = sample_norm.split()[0]
+    second_edit.setText(ascii_tok)
+    qtbot.wait(10)
+    assert any(t == sample_term and not p.isHidden() for t, _tn, p in rp._wordbank_pills)
+
+    # Non-matching query hides all pills and displays empty-filter feedback
+    second_edit.setText("zzzz_khong_khop_999")
+    qtbot.wait(10)
+    assert all(p.isHidden() for _t, _tn, p in rp._wordbank_pills)
+    assert not rp._s2_wb_empty_lbl.isHidden()
+
+    # Clearing query restores all pills cleanly
+    second_edit.setText("")
+    qtbot.wait(10)
+    assert all(not p.isHidden() for _t, _tn, p in rp._wordbank_pills)
+    assert rp._s2_wb_empty_lbl.isHidden()
 
     ai_prompt = rp.copy_ai_review_prompt()
     assert first_slot.expected_title in ai_prompt
