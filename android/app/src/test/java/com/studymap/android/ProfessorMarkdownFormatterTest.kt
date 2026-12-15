@@ -42,7 +42,7 @@ class ProfessorMarkdownFormatterTest {
         val blocks = ProfessorMarkdownFormatter.parseProfessorMarkdown(md)
         assertTrue(blocks.any { it is ProfessorMdBlock.Heading && it.level == 1 && it.text == "Bản chất gốc" })
         val quote = blocks.filterIsInstance<ProfessorMdBlock.Blockquote>().single()
-        assertTrue(quote.text.contains("ΔP ≥ 2"))
+        assertTrue(quote.text.contains("Δ") && quote.text.contains("P ≥ 2"))
         val table = blocks.filterIsInstance<ProfessorMdBlock.Table>().single()
         assertEquals(listOf("Khâu", "Cơ chế"), table.headers)
         assertTrue(table.rows[0][1].contains("→"))

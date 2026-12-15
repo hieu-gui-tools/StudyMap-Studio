@@ -630,11 +630,11 @@ def _looks_like_currency_span(inner: str) -> bool:
         return True
     if "\\" in inner or "^" in inner or "_" in inner or "=" in inner:
         return False
-    # Ends with space before second '$' (e.g. "$100 và $200")
+    # Ends/starts with whitespace before closing '$' (e.g. "$100 và $200")
     if inner[-1].isspace() or inner[0].isspace():
         return True
-    # Pure number with decimal/comma followed by non-math prose
-    if re.match(r"^\d[\d.,]*\s+\S", inner):
+    # Starts with number followed by punctuation/space/prose and no math operators
+    if re.match(r"^\d[\d.,]*(?:[,;.)\]!?\s]|$)", inner) and not any(op in inner for op in "+-*/<>="):
         return True
     return False
 
@@ -717,7 +717,7 @@ def replace_inline_math_with_placeholders(
                 if raw_text[j] == "\\" and j + 1 < n:
                     j += 2
                     continue
-                if raw_text[j] == "\n":
+                if raw_text[j] == "\n" or raw_text[j] == "`":
                     break
                 if raw_text[j] == "$":
                     found = j

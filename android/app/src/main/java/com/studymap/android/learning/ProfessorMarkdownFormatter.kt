@@ -197,7 +197,7 @@ object ProfessorMarkdownFormatter {
                         j += 2
                         continue
                     }
-                    if (input[j] == '\n') break
+                    if (input[j] == '\n' || input[j] == '`') break
                     if (input[j] == '$') {
                         found = j
                         break
@@ -253,7 +253,12 @@ object ProfessorMarkdownFormatter {
         if (inner.isEmpty()) return true
         if ('\\' in inner || '^' in inner || '_' in inner || '=' in inner) return false
         if (inner.first().isWhitespace() || inner.last().isWhitespace()) return true
-        return Regex("""^\d[\d.,]*\s+\S""").containsMatchIn(inner)
+        if (Regex("""^\d[\d.,]*(?:[,;.)\]!?\s]|$)""").containsMatchIn(inner) &&
+            inner.none { it in "+-*/<>=" }
+        ) {
+            return true
+        }
+        return false
     }
 
     private fun readGroupOrToken(s: String, start: Int): Pair<String, Int> {
