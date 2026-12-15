@@ -325,6 +325,8 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_levels: dict[str, int] = {}
         self._slot_cards: dict[str, QFrame] = {}
         self._wordbank_pills: list[tuple[str, str, QPushButton]] = []
+        self._wordbank_total_counts: dict[str, int] = {}
+        self._wordbank_norm_unique_key: dict[str, str] = {}
         self._wordbank_expanded: bool = False
         self._wb_auto_count: int = 0
         self._wb_ai_extra_count: int = 0
@@ -932,6 +934,8 @@ class StructureRecallWidget(QWidget):
         self.s2_ctrl.clear_document()
         self._clear_slot_widgets()
         self._wordbank_pills.clear()
+        self._wordbank_total_counts.clear()
+        self._wordbank_norm_unique_key.clear()
         _safe_clear_layout(self._s2_wordbank_layout)
         self._s2_wb_empty_lbl.setVisible(False)
         self.s2_wb_title_lbl.setText(
@@ -1392,25 +1396,33 @@ class StructureRecallWidget(QWidget):
 
     def _rebuild_wordbank_pills(self) -> None:
         self._wordbank_pills.clear()
+        self._wordbank_total_counts.clear()
+        self._wordbank_norm_unique_key.clear()
         _safe_clear_layout(self._s2_wordbank_layout)
         self._s2_wb_empty_lbl.setVisible(False)
         terms: list[str] = []
-        seen: set[str] = set()
+        counts: dict[str, int] = {}
         for slot in self._s2_slots:
             if slot.cloze_blanks:
                 for b in slot.cloze_blanks:
                     ans = b.answer.strip()
                     key = ans.casefold()
-                    if ans and key not in seen:
-                        seen.add(key)
-                        terms.append(ans)
+                    if ans:
+                        if key not in counts:
+                            counts[key] = 1
+                            terms.append(ans)
+                        else:
+                            counts[key] += 1
             else:
                 for t in slot.blank_terms:
                     ans = t.strip()
                     key = ans.casefold()
-                    if ans and key not in seen:
-                        seen.add(key)
-                        terms.append(ans)
+                    if ans:
+                        if key not in counts:
+                            counts[key] = 1
+                            terms.append(ans)
+                        else:
+                            counts[key] += 1
 
         self._wb_auto_count = len(terms)
         ai_terms = list(self._agg.word_bank) if self._agg is not None else []
@@ -1418,11 +1430,20 @@ class StructureRecallWidget(QWidget):
         for raw_t in ai_terms:
             ans = raw_t.strip()
             key = ans.casefold()
-            if ans and key not in seen:
-                seen.add(key)
+            if ans and key not in counts:
+                counts[key] = 1
                 terms.append(ans)
                 extra_count += 1
         self._wb_ai_extra_count = extra_count
+        self._wordbank_total_counts = counts
+
+        # Build unambiguous unaccented-to-key map for matching unaccented user typing
+        norm_buckets: dict[str, list[str]] = {}
+        for word in terms:
+            norm_buckets.setdefault(normalize_vi_search(word), []).append(word.casefold())
+        self._wordbank_norm_unique_key = {
+            nw: keys[0] for nw, keys in norm_buckets.items() if nw and len(keys) == 1
+        }
 
         if not terms:
             empty_lbl = QLabel("Chưa có cụm từ gợi ý trong phạm vi đang chọn.")
@@ -1437,13 +1458,54 @@ class StructureRecallWidget(QWidget):
         for word in shuffled:
             pill = QPushButton(word)
             pill.setCursor(Qt.CursorShape.PointingHandCursor)
-            pill.setToolTip(f"Bấm để điền '{word}' vào ô đang chọn")
             pill.clicked.connect(lambda _c, w=word, btn=pill: self._insert_wordbank_term(w, btn))
             self._s2_wordbank_layout.addWidget(pill)
             self._wordbank_pills.append((word, normalize_vi_search(word), pill))
 
+        self._refresh_wordbank_counts(update_layout=False)
         active_q = self._active_blank_edit.text() if self._active_blank_edit is not None else ""
         self._filter_wordbank_pills(active_q)
+
+    def _refresh_wordbank_counts(self, *, update_layout: bool = True) -> None:
+        if not self._wordbank_pills:
+            return
+        used: dict[str, int] = {}
+        for ans_list in self._s2_blank_answers.values():
+            for raw_val in ans_list:
+                cleaned = raw_val.strip()
+                if not cleaned:
+                    continue
+                k = cleaned.casefold()
+                if k in self._wordbank_total_counts:
+                    used[k] = used.get(k, 0) + 1
+                else:
+                    uniq_k = self._wordbank_norm_unique_key.get(normalize_vi_search(cleaned))
+                    if uniq_k is not None:
+                        used[uniq_k] = used.get(uniq_k, 0) + 1
+
+        changed = False
+        for word, _term_norm, pill in self._wordbank_pills:
+            key = word.casefold()
+            total = self._wordbank_total_counts.get(key, 1)
+            remaining = max(0, total - used.get(key, 0))
+            new_label = f"{word} ({remaining})" if remaining >= 2 else word
+            if pill.text() != new_label:
+                pill.setText(new_label)
+                pill.adjustSize()
+                changed = True
+            if not pill.isEnabled():
+                pill.setEnabled(True)
+            if total >= 2:
+                pill.setToolTip(
+                    f"Bấm để điền '{word}' vào ô đang chọn (còn {remaining}/{total} lần)"
+                )
+            else:
+                pill.setToolTip(f"Bấm để điền '{word}' vào ô đang chọn")
+
+        if changed and update_layout:
+            self._s2_wordbank_layout.invalidate()
+            self._s2_wordbank_host.updateGeometry()
+            self._update_wordbank_height()
 
     def _filter_wordbank_pills(self, query: str) -> None:
         if not self._wordbank_pills:
@@ -1521,10 +1583,9 @@ class StructureRecallWidget(QWidget):
         nid = str(target.property("slotNodeId") or "")
         b_idx = int(target.property("blankIdx") or 0)
         target.setText(term)
-        if pill is not None:
-            pill.setEnabled(False)
         moved = self._focus_next_blank(nid, b_idx) if nid else False
         if self.s2_wordbank_card.isVisible():
+            self._refresh_wordbank_counts(update_layout=True)
             if moved and self._active_blank_edit is not None:
                 self._filter_wordbank_pills(self._active_blank_edit.text())
                 self._set_wordbank_expanded(False)
@@ -1909,6 +1970,8 @@ class StructureRecallWidget(QWidget):
             self._apply_blank_status_style(edits[blank_idx], "")
             edits[blank_idx].setToolTip(f"Ô trống [{blank_idx + 1}] — nhấn Enter để chuyển tiếp")
 
+        if self._wordbank_pills:
+            self._refresh_wordbank_counts(update_layout=self.s2_wordbank_card.isVisible())
         if self.s2_wordbank_card.isVisible():
             self._filter_wordbank_pills(text)
 

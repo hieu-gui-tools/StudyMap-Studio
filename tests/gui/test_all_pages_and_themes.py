@@ -7,10 +7,12 @@ import json
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
+from study_map_studio.ai_prompt.import_service import MindmapImportService
+from study_map_studio.ai_prompt.json_validator import repair_and_validate_mindmap_json
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.dialogs.ai_studio_dialog import AIStudioDialog
 from study_map_studio.ui.dialogs.export_studio_dialog import ExportStudioDialog
-from study_map_studio.ui.widgets.structure_recall_widget import FlowLayout
+from study_map_studio.ui.widgets.structure_recall_widget import FlowLayout, StructureRecallWidget
 from study_map_studio.ui.windows.main_window import StudyMapMainWindow
 
 
@@ -467,3 +469,81 @@ def test_flow_layout_centers_leading_label_before_input(qtbot) -> None:
     assert abs(leading_lbl.geometry().center().y() - blank_edit.geometry().center().y()) <= 1
     assert abs(trailing_lbl.geometry().center().y() - blank_edit.geometry().center().y()) <= 1
     host.close()
+
+
+def test_wordbank_repeat_counts_and_never_disabled(qtbot, app_ctx: AppContext) -> None:
+    payload = json.dumps(
+        {
+            "schema_version": "1.0",
+            "title": "Khuếch tán khí",
+            "root": {
+                "id": "r",
+                "title": "Khuếch tán khí",
+                "children": [
+                    {
+                        "id": "b1",
+                        "title": "1. Áp suất khuếch tán",
+                        "keywords": ["khuếch tán"],
+                        "children": [],
+                    },
+                    {
+                        "id": "b2",
+                        "title": "2. Màng khuếch tán",
+                        "keywords": ["khuếch tán"],
+                        "children": [],
+                    },
+                    {
+                        "id": "b3",
+                        "title": "3. Quá trình khuếch tán của CO2",
+                        "keywords": ["khuếch tán", "CO2"],
+                        "children": [],
+                    },
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+    doc = repair_and_validate_mindmap_json(payload).document
+    assert doc is not None
+    mm_id = MindmapImportService(app_ctx.mindmap_service).import_as_new(app_ctx.workspace_id, doc)
+    agg = app_ctx.mindmap_service.load_mindmap(mm_id)
+
+    rp = StructureRecallWidget(app_ctx)
+    qtbot.addWidget(rp)
+    rp.resize(980, 680)
+    rp.show()
+    rp.set_mindmap(agg)
+    rp.set_depth_level(1)
+    rp.set_stage(1)
+    rp.s2_wordbank_btn.setChecked(True)
+    qtbot.wait(25)
+
+    pills_by_word = {w: btn for w, _wn, btn in rp._wordbank_pills}
+    pill_kt = pills_by_word["khuếch tán"]
+    pill_co2 = pills_by_word["CO2"]
+
+    # Unique 1-time term shows no count; 3-time term shows '(3)'
+    assert pill_co2.text() == "CO2"
+    assert pill_kt.text() == "khuếch tán (3)"
+    assert pill_kt.isEnabled() is True
+
+    # Selecting the repeated pill fills blank 1 and decrements badge to '(2)' without disabling
+    pill_kt.click()
+    qtbot.wait(10)
+    assert pill_kt.isEnabled() is True
+    assert pill_kt.text() == "khuếch tán (2)"
+
+    # Selecting it again fills blank 2 and hides badge cleanly when 1 remains
+    pill_kt.click()
+    qtbot.wait(10)
+    assert pill_kt.isEnabled() is True
+    assert pill_kt.text() == "khuếch tán"
+
+    # Clearing blank 2 restores '(2)'
+    second_node_id = rp._s2_slots[1].node_id
+    rp._slot_blank_inputs[second_node_id][0].setText("")
+    qtbot.wait(10)
+    assert pill_kt.text() == "khuếch tán (2)"
+
+    rp.cleanup()
+    rp.close()
