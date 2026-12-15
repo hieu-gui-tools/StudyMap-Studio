@@ -10,6 +10,11 @@ import html
 import re
 from typing import TYPE_CHECKING
 
+from study_map_studio.learning.latex_html import (
+    latex_expr_to_html,
+    replace_inline_math_with_placeholders,
+)
+
 if TYPE_CHECKING:
     from study_map_studio.mindmap.models import NodeData
     from study_map_studio.services.mindmap_service import MindmapAggregate
@@ -228,17 +233,18 @@ def build_offline_understanding_guide(
 
 
 def _format_inline(text: str, is_dark: bool) -> str:
-    escaped = html.escape(text)
+    masked, math_htmls = replace_inline_math_with_placeholders(text, dark=is_dark)
+    escaped = html.escape(masked)
     code_bg = "#313244" if is_dark else "#E2E8F0"
     code_fg = "#F9E2AF" if is_dark else "#0F172A"
     bold_fg = "#F9E2AF" if is_dark else "#0F172A"
     em_fg = "#CBA6F7" if is_dark else "#4338CA"
 
-    placeholders: list[str] = []
+    code_placeholders: list[str] = []
 
     def _sub_code(m: re.Match[str]) -> str:
-        idx = len(placeholders)
-        placeholders.append(
+        idx = len(code_placeholders)
+        code_placeholders.append(
             f'<code style="background:{code_bg};color:{code_fg};padding:1px 6px;'
             f'border-radius:4px;font-family:Consolas,monospace;font-size:0.92em;">'
             f"{m.group(1)}</code>"
@@ -261,7 +267,9 @@ def _format_inline(text: str, is_dark: bool) -> str:
         rf'<em style="color:{em_fg};">\1</em>',
         escaped,
     )
-    for idx, replacement in enumerate(placeholders):
+    for idx, replacement in enumerate(math_htmls):
+        escaped = escaped.replace(f"@@MATH{idx}@@", replacement)
+    for idx, replacement in enumerate(code_placeholders):
         escaped = escaped.replace(f"@@CODE{idx}@@", replacement)
     return escaped
 
@@ -320,6 +328,47 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
                 + "</pre>"
             )
             i += 1
+            continue
+
+        # Display math blocks: $$...$$ or \[...\] (single-line or multi-line)
+        if stripped.startswith("$$"):
+            close_lists()
+            if len(stripped) > 4 and stripped.endswith("$$"):
+                formula = stripped[2:-2].strip()
+                out.append(latex_expr_to_html(formula, display=True, dark=dark))
+                i += 1
+                continue
+            math_lines: list[str] = [stripped[2:]]
+            i += 1
+            while i < len(lines) and "$$" not in lines[i]:
+                math_lines.append(lines[i])
+                i += 1
+            if i < len(lines):
+                before_end = lines[i].split("$$", 1)[0]
+                if before_end.strip():
+                    math_lines.append(before_end)
+                i += 1
+            out.append(latex_expr_to_html("\n".join(math_lines).strip(), display=True, dark=dark))
+            continue
+
+        if stripped.startswith("\\["):
+            close_lists()
+            if stripped.endswith("\\]") and len(stripped) > 4:
+                formula = stripped[2:-2].strip()
+                out.append(latex_expr_to_html(formula, display=True, dark=dark))
+                i += 1
+                continue
+            math_lines = [stripped[2:]]
+            i += 1
+            while i < len(lines) and "\\]" not in lines[i]:
+                math_lines.append(lines[i])
+                i += 1
+            if i < len(lines):
+                before_end = lines[i].split("\\]", 1)[0]
+                if before_end.strip():
+                    math_lines.append(before_end)
+                i += 1
+            out.append(latex_expr_to_html("\n".join(math_lines).strip(), display=True, dark=dark))
             continue
 
         if not stripped:
@@ -439,7 +488,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             nxt = lines[i].strip()
             if (
                 not nxt
-                or nxt.startswith(("#", ">", "```"))
+                or nxt.startswith(("#", ">", "```", "$$", "\\["))
                 or re.match(r"^(\d+[.)]|[-*•●▸➤])\s+", nxt)
                 or re.match(r"^(-{3,}|\*{3,}|_{3,})$", nxt)
                 or ("|" in nxt and i + 1 < len(lines) and re.match(r"^\s*\|?[\s:\-|]+\|[\s:\-|]*$", lines[i + 1]))

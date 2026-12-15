@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import permutations
 
+from study_map_studio.learning.latex_html import replace_inline_math_with_placeholders
 from study_map_studio.mindmap.models import NodeData
 from study_map_studio.utils.text import normalize_vi_search
 
@@ -1431,12 +1432,24 @@ def build_ai_review_prompt(
     return "\n".join(lines).strip()
 
 
-def _inline_md_to_html(text: str) -> str:
-    escaped = html.escape(text)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+def _inline_md_to_html(text: str, *, is_dark: bool = False) -> str:
+    masked, math_htmls = replace_inline_math_with_placeholders(text, dark=is_dark)
+    escaped = html.escape(masked)
+    code_tokens: list[str] = []
+
+    def _sub_code(m: re.Match[str]) -> str:
+        idx = len(code_tokens)
+        code_tokens.append(f"<code>{m.group(1)}</code>")
+        return f"@@CODE{idx}@@"
+
+    escaped = re.sub(r"`([^`]+)`", _sub_code, escaped)
     escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
     escaped = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", escaped)
     escaped = re.sub(r"_([^_]+)_", r"<em>\1</em>", escaped)
+    for idx, replacement in enumerate(math_htmls):
+        escaped = escaped.replace(f"@@MATH{idx}@@", replacement)
+    for idx, replacement in enumerate(code_tokens):
+        escaped = escaped.replace(f"@@CODE{idx}@@", replacement)
     return escaped
 
 
@@ -1489,24 +1502,24 @@ def render_feedback_html(markdown_text: str, *, is_dark: bool) -> str:
             continue
         if line.startswith("#### "):
             close_lists()
-            out.append(f"<h4 style='margin:10px 0 4px 0;color:{h3_c};'>{_inline_md_to_html(line[5:])}</h4>")
+            out.append(f"<h4 style='margin:10px 0 4px 0;color:{h3_c};'>{_inline_md_to_html(line[5:], is_dark=is_dark)}</h4>")
             continue
         if line.startswith("### "):
             close_lists()
-            out.append(f"<h3 style='margin:12px 0 6px 0;color:{h3_c};'>{_inline_md_to_html(line[4:])}</h3>")
+            out.append(f"<h3 style='margin:12px 0 6px 0;color:{h3_c};'>{_inline_md_to_html(line[4:], is_dark=is_dark)}</h3>")
             continue
         if line.startswith("## "):
             close_lists()
             out.append(
                 f"<h2 style='margin:10px 0 6px 0;color:{h2_c};border-left:3px solid {h2_c};padding-left:8px;'>"
-                f"{_inline_md_to_html(line[3:])}</h2>"
+                f"{_inline_md_to_html(line[3:], is_dark=is_dark)}</h2>"
             )
             continue
         if line.startswith("# "):
             close_lists()
             out.append(
                 f"<h1 style='margin:8px 0 8px 0;color:{h1_c};border-bottom:1px solid {border};padding-bottom:4px;'>"
-                f"{_inline_md_to_html(line[2:])}</h1>"
+                f"{_inline_md_to_html(line[2:], is_dark=is_dark)}</h1>"
             )
             continue
         if line.startswith(("- ", "* ", "• ")):
@@ -1516,7 +1529,7 @@ def render_feedback_html(markdown_text: str, *, is_dark: bool) -> str:
             if not in_ul:
                 out.append("<ul style='margin:4px 0 8px 0;padding-left:20px;'>")
                 in_ul = True
-            out.append(f"<li style='margin-bottom:4px;'>{_inline_md_to_html(line[2:])}</li>")
+            out.append(f"<li style='margin-bottom:4px;'>{_inline_md_to_html(line[2:], is_dark=is_dark)}</li>")
             continue
         m_ol = re.match(r"^\d+[.)]\s+(.*)$", line)
         if m_ol:
@@ -1526,11 +1539,11 @@ def render_feedback_html(markdown_text: str, *, is_dark: bool) -> str:
             if not in_ol:
                 out.append("<ol style='margin:4px 0 8px 0;padding-left:22px;'>")
                 in_ol = True
-            out.append(f"<li style='margin-bottom:4px;'>{_inline_md_to_html(m_ol.group(1))}</li>")
+            out.append(f"<li style='margin-bottom:4px;'>{_inline_md_to_html(m_ol.group(1), is_dark=is_dark)}</li>")
             continue
 
         close_lists()
-        out.append(f"<p style='margin:4px 0 8px 0;'>{_inline_md_to_html(line)}</p>")
+        out.append(f"<p style='margin:4px 0 8px 0;'>{_inline_md_to_html(line, is_dark=is_dark)}</p>")
 
     close_lists()
     body = "\n".join(out)

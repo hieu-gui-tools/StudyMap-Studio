@@ -21,6 +21,7 @@ from study_map_studio.learning.professor_explainer import (
     render_professor_html,
     serialize_mindmap_for_professor,
 )
+from study_map_studio.learning.structure_recall import render_feedback_html
 from study_map_studio.mindmap.models import NodeData
 from study_map_studio.ui.context import AppContext
 
@@ -270,3 +271,51 @@ def test_export_professor_lecture_pdf_via_images_multipage_and_themes(qapp, tmp_
             assert len(doc[page_idx].get_images()) == 1
     finally:
         doc.close()
+
+
+def test_katex_latex_rendering_arrows_formulas_and_currency(qapp, tmp_path: Path) -> None:
+    md = (
+        "# Sơ đồ tư duy & Công thức\n\n"
+        "- Mạch ý: $\\rightarrow$ Thân bài 1 (Phạm vi - 3đ) $\\rightarrow$ Thân bài 2\n"
+        "- Cân bằng: $CO_2 + H_2O \\rightleftharpoons H^+ + HCO_3^-$\n"
+        "- Điều kiện: $\\Delta P \\ge 2\\text{ mmHg}$ và \\(\\alpha + \\beta \\approx \\gamma\\)\n"
+        "- Vector & đóng khung: $\\vec{F} = m \\cdot a$ và $\\boxed{\\text{Đáp án A}}$\n"
+        "- Giá tiền tham khảo: $100 và $200 (không phải công thức)\n"
+        "- Mã nguồn giữ nguyên: `$\\rightarrow$`\n\n"
+        "$$\\frac{P_1 V_1}{T_1} = \\frac{P_2 V_2}{T_2}$$\n\n"
+        "\\[\\sqrt{a^2 + b^2} \\text{ và } \\begin{cases}x > 0 \\\\ y < 1\\end{cases}\\]\n"
+    )
+    rendered = render_professor_html(md, dark=False)
+
+    assert "→ Thân bài 1 (Phạm vi - 3đ) → Thân bài 2" in rendered
+    assert "⇌" in rendered
+    assert "CO<sub" in rendered and "HCO<sub" in rendered and "<sup" in rendered
+    assert "Δ" in rendered and "≥ 2 mmHg" in rendered
+    assert "α + β ≈ γ" in rendered
+    assert "Đáp án A" in rendered and "border:1.5px solid" in rendered
+    assert "Giá tiền tham khảo: $100 và $200" in rendered
+    assert "$\\rightarrow$</code>" in rendered
+    assert "<table" in rendered and "P<sub" in rendered and "T<sub" in rendered
+    assert "√(" in rendered and "&#x7B;" in rendered
+
+    # Tab 2 AI feedback renderer also converts KaTeX without mangling subscripts into <em>
+    fb_html = render_feedback_html(
+        "Cơ chế: $\\rightarrow$ Khuếch tán $O_2$ và $CO_2$ ($\\Delta P \\ge 60$).",
+        is_dark=True,
+    )
+    assert "→ Khuếch tán" in fb_html
+    assert "O<sub" in fb_html and "CO<sub" in fb_html
+    assert "<em>2</em>" not in fb_html
+
+    # Export KaTeX lecture to image-based PDF cleanly
+    katex_pdf, pages = export_professor_lecture_pdf(
+        md,
+        tmp_path / "katex_lecture.pdf",
+        title="Kiểm tra KaTeX",
+        dark=False,
+        dpi=150,
+    )
+    assert pages >= 1 and katex_pdf.is_file()
+    with fitz.open(str(katex_pdf)) as pdf_doc:
+        assert pdf_doc.page_count == pages
+        assert len(pdf_doc[0].get_images()) == 1
