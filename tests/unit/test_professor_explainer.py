@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import fitz
+
+from study_map_studio.export.professor_pdf_exporter import (
+    export_professor_lecture_pdf,
+    render_lecture_page_images,
+    sanitize_pdf_filename,
+)
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
     build_offline_understanding_guide,
@@ -133,3 +140,72 @@ def test_professor_explanations_persist_alongside_word_bank(app_ctx: AppContext)
     reloaded2 = app_ctx.mindmap_service.load_mindmap(mm_id)
     assert reloaded2.word_bank == ["áp suất âm", "cơ hoành"]
     assert reloaded2.ai_explanations == {}
+
+
+def _count_non_bg_pixels(img, bg_hex: str) -> int:
+    from PySide6.QtGui import QColor
+
+    bg_rgb = QColor(bg_hex).rgb()
+    hits = 0
+    for y in range(0, img.height(), 8):
+        for x in range(0, img.width(), 8):
+            if img.pixel(x, y) != bg_rgb:
+                hits += 1
+    return hits
+
+
+def test_export_professor_lecture_pdf_via_images_multipage_and_themes(qapp, tmp_path) -> None:
+    assert sanitize_pdf_filename('Câu 01: Hô hấp / Áp suất?*') == "Câu 01 Hô hấp Áp suất"
+    assert sanitize_pdf_filename("///") == "GiaoSuAI_BaiGiang"
+
+    sections = "\n\n".join(
+        f"## Phần {idx}: Cơ chế suy luận tầng {idx}\n\n"
+        f"> **Mẹo bản chất {idx}:** Khi thể tích tăng thì áp suất *giảm* theo định luật `Boyle`.\n\n"
+        "| Bước | Cơ chế sinh lý | Hệ quả |\n"
+        "|---|---|---|\n"
+        f"| {idx}.1 | Co cơ hoành | Hạ vòm hoành, tăng đường kính dọc |\n"
+        f"| {idx}.2 | Áp suất khoang màng phổi âm thêm | Phổi nở theo lồng ngực |\n\n"
+        "- Nhánh A: Luôn kiểm tra chênh lệch áp suất trước.\n"
+        "- Nhánh B: Đối chiếu quy luật bù trừ."
+        for idx in range(1, 10)
+    )
+
+    light_imgs = render_lecture_page_images(
+        sections,
+        title="Sinh lý hô hấp — Toàn bài",
+        subtitle="🧠 Giải mã bản chất • 15/12/2026",
+        dark=False,
+        dpi=150,
+    )
+    assert len(light_imgs) >= 2
+    for img in light_imgs:
+        assert _count_non_bg_pixels(img, "#FFFFFF") > 50
+
+    dark_imgs = render_lecture_page_images(
+        sections,
+        title="Sinh lý hô hấp — Bản tối",
+        subtitle="🗝️ Tự suy luận",
+        dark=True,
+        dpi=150,
+    )
+    assert len(dark_imgs) >= 2
+    for img in dark_imgs:
+        assert _count_non_bg_pixels(img, "#181B24") > 50
+
+    out_pdf, page_count = export_professor_lecture_pdf(
+        sections,
+        tmp_path / "lecture_image_based.pdf",
+        title="Sinh lý hô hấp — Toàn bài",
+        subtitle="🧠 Giải mã bản chất • 15/12/2026",
+        dark=False,
+        dpi=150,
+    )
+    assert out_pdf.is_file()
+    assert page_count == len(light_imgs)
+    doc = fitz.open(str(out_pdf))
+    try:
+        assert doc.page_count == page_count
+        for page_idx in range(doc.page_count):
+            assert len(doc[page_idx].get_images()) == 1
+    finally:
+        doc.close()

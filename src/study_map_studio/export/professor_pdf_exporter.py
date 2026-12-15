@@ -1,0 +1,191 @@
+"""High-readability AI Professor lecture PDF exporter (HTML -> high-DPI QImage pages -> A4 PDF)."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import fitz
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSizeF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QTextDocument
+
+from study_map_studio.learning.professor_explainer import render_professor_html
+
+_A4_WIDTH_PT = 595.28
+_A4_HEIGHT_PT = 841.89
+
+
+def sanitize_pdf_filename(text: str, *, default: str = "GiaoSuAI_BaiGiang") -> str:
+    """Return a clean Windows-safe file stem without extension."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        return default
+    return cleaned[:80].rstrip(" .") or default
+
+
+def render_lecture_page_images(
+    markdown_text: str,
+    *,
+    title: str,
+    subtitle: str = "",
+    dark: bool = False,
+    dpi: int = 200,
+) -> list[QImage]:
+    """Render styled Professor Markdown into high-DPI A4 portrait QImage pages."""
+    clamped_dpi = max(120, min(300, int(dpi)))
+    page_w = int(round(8.2677 * clamped_dpi))
+    page_h = int(round(11.6929 * clamped_dpi))
+    margin_x = int(round(clamped_dpi * 0.42))
+    header_h = int(round(clamped_dpi * 0.58))
+    footer_h = int(round(clamped_dpi * 0.34))
+    content_w_px = max(200, page_w - 2 * margin_x)
+    content_h_px = max(200, page_h - header_h - footer_h)
+
+    logical_w = 700.0
+    scale = content_w_px / logical_w
+    logical_h = content_h_px / scale
+
+    bg = "#181B24" if dark else "#FFFFFF"
+    fg = "#E6EDF3" if dark else "#0F172A"
+    muted = "#94A3B8" if dark else "#475569"
+    line_col = "#2E3440" if dark else "#CBD5E1"
+    accent = "#89B4FA" if dark else "#1D4ED8"
+
+    doc = QTextDocument()
+    doc.setDefaultFont(QFont("Segoe UI", 10))
+    doc.setDocumentMargin(8.0)
+    doc.setHtml(render_professor_html(markdown_text, dark=dark))
+    doc.setPageSize(QSizeF(logical_w, logical_h))
+    page_count = max(1, doc.pageCount())
+
+    title_font = QFont("Segoe UI", max(9, int(round(clamped_dpi * 0.055))), QFont.Weight.Bold)
+    sub_font = QFont("Segoe UI", max(7, int(round(clamped_dpi * 0.042))))
+    foot_font = QFont("Segoe UI", max(7, int(round(clamped_dpi * 0.04))))
+
+    images: list[QImage] = []
+    for p in range(page_count):
+        img = QImage(page_w, page_h, QImage.Format.Format_ARGB32)
+        img.fill(QColor(bg))
+
+        painter = QPainter(img)
+        try:
+            painter.setRenderHints(
+                QPainter.RenderHint.Antialiasing
+                | QPainter.RenderHint.TextAntialiasing
+                | QPainter.RenderHint.SmoothPixmapTransform
+            )
+
+            # Header
+            painter.setFont(title_font)
+            painter.setPen(QColor(accent))
+            fm_title = QFontMetrics(title_font)
+            elided_title = fm_title.elidedText(
+                title.strip() or "Bài giảng Giáo sư AI",
+                Qt.TextElideMode.ElideRight,
+                content_w_px,
+            )
+            title_y = int(round(clamped_dpi * 0.14))
+            painter.drawText(
+                QRectF(margin_x, title_y, content_w_px, fm_title.height() + 4),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                elided_title,
+            )
+
+            if subtitle.strip():
+                painter.setFont(sub_font)
+                painter.setPen(QColor(muted))
+                fm_sub = QFontMetrics(sub_font)
+                elided_sub = fm_sub.elidedText(
+                    subtitle.strip(),
+                    Qt.TextElideMode.ElideRight,
+                    content_w_px,
+                )
+                painter.drawText(
+                    QRectF(margin_x, title_y + fm_title.height() + 4, content_w_px, fm_sub.height() + 4),
+                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                    elided_sub,
+                )
+
+            painter.setPen(QPen(QColor(accent), max(1.0, clamped_dpi * 0.008)))
+            div_y = header_h - 10
+            painter.drawLine(margin_x, div_y, page_w - margin_x, div_y)
+
+            # Rendered HTML document page strip
+            painter.save()
+            painter.translate(margin_x, header_h)
+            painter.scale(scale, scale)
+            painter.setClipRect(QRectF(0.0, 0.0, logical_w, logical_h))
+            painter.translate(0.0, -p * logical_h)
+            doc.drawContents(painter, QRectF(0.0, p * logical_h, logical_w, logical_h))
+            painter.restore()
+
+            # Footer
+            foot_line_y = page_h - footer_h + 8
+            painter.setPen(QPen(QColor(line_col), 1.0))
+            painter.drawLine(margin_x, foot_line_y, page_w - margin_x, foot_line_y)
+
+            painter.setFont(foot_font)
+            painter.setPen(QColor(fg if dark else muted))
+            foot_rect = QRectF(margin_x, foot_line_y + 4, content_w_px, footer_h - 16)
+            painter.drawText(
+                foot_rect,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                "StudyMap Studio • Giáo sư AI",
+            )
+            painter.drawText(
+                foot_rect,
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                f"Trang {p + 1}/{page_count}",
+            )
+        finally:
+            painter.end()
+
+        images.append(img)
+
+    return images
+
+
+def export_professor_lecture_pdf(
+    markdown_text: str,
+    dest_path: Path,
+    *,
+    title: str,
+    subtitle: str = "",
+    dark: bool = False,
+    dpi: int = 200,
+) -> tuple[Path, int]:
+    """Export an AI Professor lecture by rendering pages to images and assembling an A4 PDF."""
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    images = render_lecture_page_images(
+        markdown_text,
+        title=title,
+        subtitle=subtitle,
+        dark=dark,
+        dpi=dpi,
+    )
+
+    tmp_path = dest.with_name(f"{dest.stem}.tmp.{os.getpid()}.pdf")
+    pdf = fitz.open()
+    try:
+        for img in images:
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            try:
+                ok = img.save(buf, "PNG")
+                png_bytes = bytes(buf.data()) if ok else b""
+            finally:
+                buf.close()
+            if not png_bytes:
+                raise RuntimeError("Không thể mã hóa trang bài giảng thành ảnh PNG.")
+            page = pdf.new_page(width=_A4_WIDTH_PT, height=_A4_HEIGHT_PT)
+            page.insert_image(page.rect, stream=png_bytes)
+
+        pdf.save(str(tmp_path), deflate=True)
+    finally:
+        pdf.close()
+
+    os.replace(tmp_path, dest)
+    return dest, len(images)

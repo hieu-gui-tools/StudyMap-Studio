@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import fitz
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QIcon, QWheelEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
@@ -471,6 +472,28 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     prof.save_lecture_markdown("# Hiểu sâu\n\n- **Nguyên lý:** Nhớ bản chất để tự suy luận.", source="pasted")
     assert prof.saved_list.count() >= 1
     assert app_ctx.mindmap_service.load_mindmap(win.study_center_page.controller.mindmap_id).ai_explanations
+
+    # Clicking offline scaffold clears selection, then clicking saved lecture item returns to it
+    prof.offline_guide_btn.click()
+    assert prof.saved_list.currentItem() is None
+    assert prof.delete_saved_btn.isEnabled() is False
+    assert prof.export_pdf_btn.isEnabled() is False
+    assert "Khung Tự Hiểu Bản Chất (Offline)" in prof.reader_view.toPlainText()
+
+    saved_item = prof.saved_list.item(0)
+    assert saved_item is not None
+    prof.saved_list.itemClicked.emit(saved_item)
+    assert prof.saved_list.currentItem() is saved_item
+    assert prof.delete_saved_btn.isEnabled() is True
+    assert prof.export_pdf_btn.isEnabled() is True
+    assert "Nhớ bản chất để tự suy luận" in prof.reader_view.toPlainText()
+
+    # Export saved lecture to high-readability image-based PDF
+    pdf_out = prof.export_selected_lecture_pdf(app_ctx.paths.exports_dir / "test_professor_lecture.pdf")
+    assert pdf_out is not None and pdf_out.is_file()
+    with fitz.open(str(pdf_out)) as pdf_doc:
+        assert pdf_doc.page_count >= 1
+        assert len(pdf_doc[0].get_images()) == 1
 
     win.apply_theme("dark", persist=False)
     assert "#181b24" in prof.reader_view.toHtml().lower()

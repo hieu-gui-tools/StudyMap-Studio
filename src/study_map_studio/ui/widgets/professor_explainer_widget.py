@@ -6,6 +6,7 @@ Helps learners grasp core mechanisms, causal chains, first-principles deduction
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,6 +35,10 @@ from qfluentwidgets import isDarkTheme
 
 from study_map_studio.ai_prompt.providers import AIProviderConfig, invoke_ai_provider
 from study_map_studio.core.coordinator import BackgroundWorker
+from study_map_studio.export.professor_pdf_exporter import (
+    export_professor_lecture_pdf,
+    sanitize_pdf_filename,
+)
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
     build_offline_understanding_guide,
@@ -302,7 +308,17 @@ class ProfessorExplainerWidget(QWidget):
         self.saved_list = QListWidget()
         self.saved_list.setToolTip("Các bài giảng Giáo sư đã lưu theo từng chế độ & nhánh của Mindmap này")
         self.saved_list.currentItemChanged.connect(self._on_saved_item_selected)
+        self.saved_list.itemClicked.connect(self._on_saved_item_clicked)
         left_v.addWidget(self.saved_list, 1)
+
+        self.export_pdf_btn = AdaptivePushButton("📄 Xuất PDF bài giảng")
+        self.export_pdf_btn.setObjectName("primaryBtn")
+        self.export_pdf_btn.setEnabled(False)
+        self.export_pdf_btn.setToolTip(
+            "Xuất bài giảng đã lưu đang chọn thành file PDF (kết xuất từng trang thành ảnh sắc nét rồi đóng gói PDF để giữ nguyên bố cục, bảng và độ dễ đọc)."
+        )
+        self.export_pdf_btn.clicked.connect(lambda: self.export_selected_lecture_pdf(None))
+        left_v.addWidget(self.export_pdf_btn)
 
         self.delete_saved_btn = AdaptivePushButton("🗑️ Xóa bài giảng đang chọn")
         self.delete_saved_btn.setObjectName("dangerBtn")
@@ -471,11 +487,15 @@ class ProfessorExplainerWidget(QWidget):
         elif self.scope_combo.count() > 0:
             self.scope_combo.setCurrentIndex(0)
 
+    def _set_saved_actions_enabled(self, enabled: bool) -> None:
+        self.delete_saved_btn.setEnabled(enabled)
+        self.export_pdf_btn.setEnabled(enabled)
+
     def _rebuild_saved_list(self) -> None:
         self.saved_list.blockSignals(True)
         self.saved_list.clear()
         if self._agg is None or not self._agg.ai_explanations:
-            self.delete_saved_btn.setEnabled(False)
+            self._set_saved_actions_enabled(False)
             self.saved_list.blockSignals(False)
             return
 
@@ -496,7 +516,7 @@ class ProfessorExplainerWidget(QWidget):
             if key == self._active_key:
                 self.saved_list.setCurrentItem(item)
 
-        self.delete_saved_btn.setEnabled(self.saved_list.currentItem() is not None)
+        self._set_saved_actions_enabled(self.saved_list.currentItem() is not None)
         self.saved_list.blockSignals(False)
 
     def _on_scope_or_mode_changed(self) -> None:
@@ -532,18 +552,29 @@ class ProfessorExplainerWidget(QWidget):
                 break
         if not matched:
             self.saved_list.setCurrentRow(-1)
-        self.delete_saved_btn.setEnabled(matched)
+        self._set_saved_actions_enabled(matched)
         self.saved_list.blockSignals(False)
 
     def _on_saved_item_selected(self, current: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
-        self.delete_saved_btn.setEnabled(current is not None)
-        if current is None or self._agg is None:
+        self._open_saved_item(current)
+
+    def _on_saved_item_clicked(self, item: QListWidgetItem | None) -> None:
+        self._open_saved_item(item)
+
+    def _open_saved_item(self, item: QListWidgetItem | None) -> None:
+        if item is None or self._agg is None:
+            self._set_saved_actions_enabled(False)
             return
-        key = str(current.data(Qt.ItemDataRole.UserRole) or "")
+        key = str(item.data(Qt.ItemDataRole.UserRole) or "")
         entry = self._agg.ai_explanations.get(key)
         if entry is None:
+            self._set_saved_actions_enabled(False)
             return
         self._active_key = key
+        self.saved_list.blockSignals(True)
+        self.saved_list.setCurrentItem(item)
+        self.saved_list.blockSignals(False)
+        self._set_saved_actions_enabled(True)
         mode = str(entry.get("mode", ""))
         focus_nid = str(entry.get("focus_node_id", ""))
         self.mode_combo.blockSignals(True)
@@ -565,17 +596,25 @@ class ProfessorExplainerWidget(QWidget):
     def show_offline_scaffold(self) -> None:
         if self._agg is None:
             return
+        self._active_key = ""
+        self.saved_list.blockSignals(True)
+        self.saved_list.clearSelection()
+        self.saved_list.setCurrentRow(-1)
+        self.saved_list.blockSignals(False)
+        self._set_saved_actions_enabled(False)
         focus_id = self._current_focus_node_id() or None
         md = build_offline_understanding_guide(
             self._agg,
             mode=self._current_mode(),
             focus_node_id=focus_id,
         )
-        self.status_lbl.setText(
-            "🧭 Đang hiển thị khung tự hiểu bản chất (Offline) — bấm 'Nhờ Giáo sư AI' hoặc 'Copy Prompt AI' để đào sâu."
+        hint = (
+            " — bấm vào bài giảng bên trái để quay lại"
+            if self._agg.ai_explanations
+            else " — bấm 'Nhờ Giáo sư AI' hoặc 'Copy Prompt AI' để đào sâu"
         )
+        self.status_lbl.setText(f"🧭 Đang hiển thị khung tự hiểu bản chất (Offline){hint}.")
         self._render_markdown(md)
-        self.delete_saved_btn.setEnabled(False)
 
     def build_current_prompt(self) -> str:
         if self._agg is None:
@@ -660,6 +699,78 @@ class ProfessorExplainerWidget(QWidget):
         self._agg.ai_explanations = updated_map
         self._rebuild_saved_list()
         self._display_saved_or_offline_for_current()
+
+    def export_selected_lecture_pdf(self, dest_path: Path | None = None) -> Path | None:
+        """Export the active saved Professor lecture to a multi-page A4 PDF via crisp page images."""
+        if self._agg is None:
+            if dest_path is None:
+                QMessageBox.information(self, "Chưa chọn Mindmap", "Hãy chọn một Mindmap và bài giảng đã lưu.")
+            return None
+
+        key = self._active_key
+        if not key:
+            cur_item = self.saved_list.currentItem()
+            if cur_item is not None:
+                key = str(cur_item.data(Qt.ItemDataRole.UserRole) or "")
+        entry = self._agg.ai_explanations.get(key) if key else None
+        if not entry or not str(entry.get("content_md", "")).strip():
+            if dest_path is None:
+                QMessageBox.information(
+                    self,
+                    "Chưa chọn bài giảng đã lưu",
+                    "Hãy chọn một bài giảng trong danh sách '📚 Bài giảng đã lưu' để xuất PDF.",
+                )
+            return None
+
+        focus_title = str(entry.get("focus_title", self._agg.title or "Bài giảng Giáo sư AI"))
+        mode_id = str(entry.get("mode", "deep_mechanism"))
+        mode_label = PROFESSOR_MODES.get(mode_id, {}).get("label", mode_id)
+        updated = str(entry.get("updated_at", ""))
+        subtitle = f"{mode_label}  •  {updated}" if updated else mode_label
+
+        target = dest_path
+        interactive = target is None
+        if target is None:
+            default_name = f"GiaoSuAI_{sanitize_pdf_filename(focus_title)}.pdf"
+            default_file = self._ctx.paths.exports_dir / default_name
+            selected, _ = QFileDialog.getSaveFileName(
+                self,
+                "Xuất bài giảng Giáo sư sang PDF",
+                str(default_file),
+                "PDF Document (*.pdf)",
+            )
+            if not selected:
+                return None
+            target = Path(selected)
+        if target.suffix.lower() != ".pdf":
+            target = target.with_suffix(".pdf")
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            out_path, page_count = export_professor_lecture_pdf(
+                str(entry["content_md"]),
+                target,
+                title=focus_title,
+                subtitle=subtitle,
+                dark=self._is_dark(),
+            )
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            if interactive:
+                QMessageBox.warning(self, "Lỗi xuất PDF", f"Không thể xuất bài giảng sang PDF:\n{exc}")
+                return None
+            raise
+        else:
+            QApplication.restoreOverrideCursor()
+
+        self.status_lbl.setText(f"📄 Đã xuất PDF bài giảng ({page_count} trang): {out_path.name}")
+        if interactive:
+            QMessageBox.information(
+                self,
+                "Xuất PDF thành công",
+                f"Đã xuất bài giảng Giáo sư ({page_count} trang) ra file:\n{out_path}",
+            )
+        return out_path
 
     def request_ai_explanation(self) -> None:
         if self._agg is None:
