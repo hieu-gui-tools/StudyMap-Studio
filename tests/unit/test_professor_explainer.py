@@ -11,6 +11,7 @@ from study_map_studio.export.professor_pdf_exporter import (
     build_professor_pdf_filename,
     export_professor_lecture_pdf,
     render_lecture_page_images,
+    resolve_pdf_export_dir,
     sanitize_pdf_filename,
 )
 from study_map_studio.learning.professor_explainer import (
@@ -181,6 +182,37 @@ def test_professor_pdf_filename_includes_method_and_caps_length() -> None:
         assert len(Path(fname).stem) <= 64
         for bad in '<>:"/\\|?*':
             assert bad not in fname
+
+
+def test_resolve_pdf_export_dir_creates_subject_subfolder(app_ctx: AppContext, tmp_path: Path) -> None:
+    custom_root = tmp_path / "CustomPDF"
+    fallback_root = tmp_path / "DefaultExports"
+
+    resolved_custom = resolve_pdf_export_dir(
+        str(custom_root),
+        fallback_root,
+        "Sinh lý học: Cơ chế?",
+        create=True,
+    )
+    assert resolved_custom == custom_root / "Sinh lý học Cơ chế"
+    assert resolved_custom.is_dir()
+
+    resolved_fallback = resolve_pdf_export_dir(
+        "",
+        fallback_root,
+        "Giải phẫu học",
+        create=True,
+    )
+    assert resolved_fallback == fallback_root / "Giải phẫu học"
+    assert resolved_fallback.is_dir()
+
+    resolved_no_subject = resolve_pdf_export_dir(str(custom_root), fallback_root, "", create=True)
+    assert resolved_no_subject == custom_root
+
+    subj = app_ctx.subject_service.create_subject(app_ctx.workspace_id, "Sinh lý Y học")
+    mm = app_ctx.mindmap_service.create_mindmap(app_ctx.workspace_id, "Câu 01", subject_id=subj.id)
+    loaded = app_ctx.mindmap_service.load_mindmap(mm.id)
+    assert loaded.subject_name == "Sinh lý Y học"
 
 
 def test_export_professor_lecture_pdf_via_images_multipage_and_themes(qapp, tmp_path) -> None:

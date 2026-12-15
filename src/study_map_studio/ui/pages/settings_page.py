@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from study_map_studio.export.professor_pdf_exporter import resolve_pdf_export_dir
 from study_map_studio.mindmap.themes import MINDMAP_THEMES
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
@@ -189,6 +191,39 @@ class SettingsPage(QWidget):
         for b in (check_btn, backup_btn, restore_btn, seed_btn):
             btn_row.addWidget(b, 1)
         data_lay.addLayout(btn_row)
+
+        pdf_dir_lbl = QLabel("📄 Thư mục xuất PDF mặc định (tự tạo thư mục con theo tên Môn học):")
+        pdf_dir_lbl.setObjectName("mutedLabel")
+        data_lay.addWidget(pdf_dir_lbl)
+
+        pdf_dir_row = QHBoxLayout()
+        pdf_dir_row.setSpacing(8)
+        self.pdf_export_dir_edit = QLineEdit()
+        self.pdf_export_dir_edit.setPlaceholderText(
+            f"Mặc định: {self._ctx.paths.exports_dir} (hỏi nơi lưu khi xuất)"
+        )
+        self.pdf_export_dir_edit.editingFinished.connect(self._save_pdf_export_dir)
+
+        self.browse_pdf_dir_btn = QPushButton("📂 Chọn thư mục...")
+        self.browse_pdf_dir_btn.setToolTip(
+            "Khi đặt thư mục tại đây, xuất PDF sẽ tự động lưu thẳng vào <Thư mục>/<Tên môn học>/<file>.pdf"
+        )
+        self.browse_pdf_dir_btn.clicked.connect(self._browse_pdf_export_dir)
+
+        self.reset_pdf_dir_btn = QPushButton("↺ Mặc định")
+        self.reset_pdf_dir_btn.setToolTip("Xóa thư mục tùy chọn để dùng thư mục mặc định và hỏi nơi lưu")
+        self.reset_pdf_dir_btn.clicked.connect(lambda: self.set_pdf_export_dir(""))
+
+        self.open_pdf_dir_btn = QPushButton("📁 Mở")
+        self.open_pdf_dir_btn.setToolTip("Mở thư mục xuất PDF hiện tại trong File Explorer")
+        self.open_pdf_dir_btn.clicked.connect(self._open_pdf_export_dir)
+
+        pdf_dir_row.addWidget(self.pdf_export_dir_edit, 1)
+        pdf_dir_row.addWidget(self.browse_pdf_dir_btn)
+        pdf_dir_row.addWidget(self.reset_pdf_dir_btn)
+        pdf_dir_row.addWidget(self.open_pdf_dir_btn)
+        data_lay.addLayout(pdf_dir_row)
+
         layout.addWidget(data_card)
 
         # Card 4: Multi-Workspace Management & Package Export/Import
@@ -300,6 +335,9 @@ class SettingsPage(QWidget):
             self.tray_close_chk.setChecked(
                 bool(self._ctx.config.get("minimize_to_tray_on_close", False))
             )
+            self.pdf_export_dir_edit.setText(
+                str(self._ctx.config.get("default_pdf_export_dir", "") or "")
+            )
 
             # Workspaces
             self.ws_combo.blockSignals(True)
@@ -359,6 +397,38 @@ class SettingsPage(QWidget):
         if self._syncing:
             return
         self._ctx.config.set("minimize_to_tray_on_close", bool(checked), persist=True)
+
+    def set_pdf_export_dir(self, path_str: str) -> None:
+        cleaned = str(path_str or "").strip()
+        self.pdf_export_dir_edit.blockSignals(True)
+        self.pdf_export_dir_edit.setText(cleaned)
+        self.pdf_export_dir_edit.blockSignals(False)
+        self._ctx.config.set("default_pdf_export_dir", cleaned, persist=True)
+
+    def _save_pdf_export_dir(self) -> None:
+        if self._syncing:
+            return
+        self.set_pdf_export_dir(self.pdf_export_dir_edit.text())
+
+    def _browse_pdf_export_dir(self) -> None:
+        start_dir = str(
+            self.pdf_export_dir_edit.text().strip() or self._ctx.paths.exports_dir
+        )
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Chọn thư mục xuất PDF mặc định",
+            start_dir,
+        )
+        if chosen:
+            self.set_pdf_export_dir(chosen)
+
+    def _open_pdf_export_dir(self) -> None:
+        folder = resolve_pdf_export_dir(
+            self.pdf_export_dir_edit.text(),
+            self._ctx.paths.exports_dir,
+            create=True,
+        )
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _check_db_integrity(self) -> None:
         ok, detail = self._ctx.db.check_integrity()

@@ -89,6 +89,7 @@ class MindmapAggregate:
     child_counts: dict[str, int]
     word_bank: list[str] = field(default_factory=list)
     ai_explanations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    subject_name: str = ""
 
 
 @dataclass(slots=True)
@@ -457,6 +458,23 @@ class MindmapService:
                 for s in db_sources
             ]
 
+            subject_name = ""
+            resolved_subj_id = mm.subject_id
+            if not resolved_subj_id and mm.topic_id:
+                topic_row = session.get(Topic, mm.topic_id)
+                if topic_row is not None:
+                    resolved_subj_id = topic_row.subject_id
+            if not resolved_subj_id and mm.question_id:
+                q_row = session.get(Question, mm.question_id)
+                if q_row is not None:
+                    out_row = session.get(OutlineSet, q_row.outline_set_id)
+                    if out_row is not None:
+                        resolved_subj_id = out_row.subject_id
+            if resolved_subj_id:
+                subj_row = session.get(Subject, resolved_subj_id)
+                if subj_row is not None:
+                    subject_name = subj_row.name
+
             return MindmapAggregate(
                 mindmap_id=mm.id,
                 workspace_id=mm.workspace_id,
@@ -473,6 +491,7 @@ class MindmapService:
                 child_counts=child_counts,
                 word_bank=word_bank,
                 ai_explanations=ai_explanations,
+                subject_name=subject_name,
             )
 
     def save_mindmap_state(

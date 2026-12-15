@@ -38,6 +38,7 @@ from study_map_studio.core.coordinator import BackgroundWorker
 from study_map_studio.export.professor_pdf_exporter import (
     build_professor_pdf_filename,
     export_professor_lecture_pdf,
+    resolve_pdf_export_dir,
 )
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
@@ -700,10 +701,15 @@ class ProfessorExplainerWidget(QWidget):
         self._rebuild_saved_list()
         self._display_saved_or_offline_for_current()
 
-    def export_selected_lecture_pdf(self, dest_path: Path | None = None) -> Path | None:
+    def export_selected_lecture_pdf(
+        self,
+        dest_path: Path | None = None,
+        *,
+        silent: bool = False,
+    ) -> Path | None:
         """Export the active saved Professor lecture to a multi-page A4 PDF via crisp page images."""
         if self._agg is None:
-            if dest_path is None:
+            if dest_path is None and not silent:
                 QMessageBox.information(self, "Chưa chọn Mindmap", "Hãy chọn một Mindmap và bài giảng đã lưu.")
             return None
 
@@ -714,7 +720,7 @@ class ProfessorExplainerWidget(QWidget):
                 key = str(cur_item.data(Qt.ItemDataRole.UserRole) or "")
         entry = self._agg.ai_explanations.get(key) if key else None
         if not entry or not str(entry.get("content_md", "")).strip():
-            if dest_path is None:
+            if dest_path is None and not silent:
                 QMessageBox.information(
                     self,
                     "Chưa chọn bài giảng đã lưu",
@@ -731,17 +737,26 @@ class ProfessorExplainerWidget(QWidget):
         target = dest_path
         interactive = target is None
         if target is None:
-            default_name = build_professor_pdf_filename(focus_title, mode_id)
-            default_file = self._ctx.paths.exports_dir / default_name
-            selected, _ = QFileDialog.getSaveFileName(
-                self,
-                "Xuất bài giảng Giáo sư sang PDF",
-                str(default_file),
-                "PDF Document (*.pdf)",
+            configured = str(self._ctx.config.get("default_pdf_export_dir", "") or "").strip()
+            pdf_dir = resolve_pdf_export_dir(
+                configured,
+                self._ctx.paths.exports_dir,
+                self._agg.subject_name,
+                create=True,
             )
-            if not selected:
-                return None
-            target = Path(selected)
+            default_file = pdf_dir / build_professor_pdf_filename(focus_title, mode_id)
+            if configured:
+                target = default_file
+            else:
+                selected, _ = QFileDialog.getSaveFileName(
+                    self,
+                    "Xuất bài giảng Giáo sư sang PDF",
+                    str(default_file),
+                    "PDF Document (*.pdf)",
+                )
+                if not selected:
+                    return None
+                target = Path(selected)
         if target.suffix.lower() != ".pdf":
             target = target.with_suffix(".pdf")
 
@@ -756,15 +771,20 @@ class ProfessorExplainerWidget(QWidget):
             )
         except Exception as exc:
             QApplication.restoreOverrideCursor()
-            if interactive:
+            if interactive and not silent:
                 QMessageBox.warning(self, "Lỗi xuất PDF", f"Không thể xuất bài giảng sang PDF:\n{exc}")
                 return None
             raise
         else:
             QApplication.restoreOverrideCursor()
 
-        self.status_lbl.setText(f"📄 Đã xuất PDF bài giảng ({page_count} trang): {out_path.name}")
-        if interactive:
+        rel_display = (
+            f"{out_path.parent.name}/{out_path.name}"
+            if self._agg.subject_name.strip()
+            else out_path.name
+        )
+        self.status_lbl.setText(f"📄 Đã xuất PDF bài giảng ({page_count} trang): {rel_display}")
+        if interactive and not silent:
             QMessageBox.information(
                 self,
                 "Xuất PDF thành công",

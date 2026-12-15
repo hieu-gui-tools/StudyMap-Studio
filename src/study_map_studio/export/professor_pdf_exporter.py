@@ -69,6 +69,27 @@ def build_professor_pdf_filename(
     return f"{stem}.pdf"
 
 
+def resolve_pdf_export_dir(
+    configured_dir: str | Path | None,
+    fallback_dir: Path,
+    subject_name: str = "",
+    *,
+    create: bool = True,
+) -> Path:
+    """Resolve the target PDF export directory, appending a subject subfolder when available."""
+    raw = str(configured_dir or "").strip()
+    base_dir = Path(raw) if raw else Path(fallback_dir)
+    subj = str(subject_name or "").strip()
+    target = (
+        base_dir / sanitize_pdf_filename(subj, default="Chua_phan_mon", max_len=48)
+        if subj
+        else base_dir
+    )
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def render_lecture_page_images(
     markdown_text: str,
     *,

@@ -508,7 +508,28 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     qtbot.wait(20)
     assert win.study_center_page.header.isVisible() is True
 
-    # Settings Page: Global Mindmap Theme applies across all cards
+    # Settings Page: Global Mindmap Theme & Default PDF Export Dir (auto subject subfolder)
+    win.switchTo(win.settings_page)
+    custom_pdf_root = app_ctx.paths.root / "MyCustomPDFs"
+    win.settings_page.set_pdf_export_dir(str(custom_pdf_root))
+    assert app_ctx.config.get("default_pdf_export_dir") == str(custom_pdf_root)
+
+    win.switchTo(win.study_center_page)
+    win.study_center_page.tabs.setCurrentIndex(2)
+    auto_pdf = prof.export_selected_lecture_pdf(silent=True)
+    assert auto_pdf is not None and auto_pdf.is_file()
+    expected_subj_dir = custom_pdf_root / (prof._agg.subject_name or "Sinh lý học")
+    assert auto_pdf.parent == expected_subj_dir
+    assert auto_pdf.name.endswith("_TuSuyLuan.pdf")
+    with fitz.open(str(auto_pdf)) as auto_doc:
+        assert auto_doc.page_count >= 1
+
+    exp_dlg = ExportStudioDialog(app_ctx, mm_id)
+    qtbot.addWidget(exp_dlg)
+    dlg_pdf_default = exp_dlg.default_export_path("pdf")
+    assert dlg_pdf_default.parent.parent == custom_pdf_root
+    exp_dlg.close()
+
     win.switchTo(win.settings_page)
     g_idx = win.settings_page.default_mm_theme_combo.findData("medical_teal")
     win.settings_page.default_mm_theme_combo.setCurrentIndex(g_idx)

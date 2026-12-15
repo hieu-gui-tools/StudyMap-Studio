@@ -24,6 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "active_workspace_id": None,
     "last_opened_mindmap_id": None,
     "language": "vi",
+    "default_pdf_export_dir": "",
     "ai_provider": "none",
     "ai_api_key": "",
     "ai_base_url": "",

@@ -27,6 +27,10 @@ from PySide6.QtWidgets import (
 )
 
 from study_map_studio.export.models import ExportOptions
+from study_map_studio.export.professor_pdf_exporter import (
+    resolve_pdf_export_dir,
+    sanitize_pdf_filename,
+)
 from study_map_studio.export.scene_renderer import render_preview_pixmap
 from study_map_studio.mindmap.models import MindmapVisualOptions
 from study_map_studio.mindmap.themes import MINDMAP_THEMES
@@ -269,29 +273,45 @@ class ExportStudioDialog(QDialog):
         finally:
             self.history_table.setUpdatesEnabled(True)
 
+    def default_export_path(self, ext: str) -> Path:
+        safe_title = sanitize_pdf_filename(self._agg.title, default="mindmap", max_len=64)
+        if ext.lower() == "pdf":
+            pdf_dir = resolve_pdf_export_dir(
+                self._ctx.config.get("default_pdf_export_dir", ""),
+                self._ctx.paths.exports_dir,
+                self._agg.subject_name,
+                create=True,
+            )
+            return pdf_dir / f"{safe_title}.pdf"
+        return self._ctx.paths.exports_dir / f"{safe_title}.{ext}"
+
     def _do_export(self) -> None:
         opts = self.build_options()
         ext = opts.export_format
-        safe_title = "".join(c if c.isalnum() or c in " _-" else "_" for c in self._agg.title).strip() or "mindmap"
-        default_path = self._ctx.paths.exports_dir / f"{safe_title}.{ext}"
-        filters = {
-            "png": "PNG Image (*.png)",
-            "svg": "SVG Vector (*.svg)",
-            "pdf": "PDF Document (*.pdf)",
-            "docx": "Word Document (*.docx)",
-            "json": "JSON Mindmap (*.json)",
-        }
-        dest_str, _ = QFileDialog.getSaveFileName(
-            self,
-            "Chọn nơi lưu file xuất",
-            str(default_path),
-            filters.get(ext, "All Files (*.*)"),
-        )
-        if not dest_str:
-            return
+        default_path = self.default_export_path(ext)
+        configured_pdf_dir = str(self._ctx.config.get("default_pdf_export_dir", "") or "").strip()
+        if ext.lower() == "pdf" and configured_pdf_dir:
+            dest_path = default_path
+        else:
+            filters = {
+                "png": "PNG Image (*.png)",
+                "svg": "SVG Vector (*.svg)",
+                "pdf": "PDF Document (*.pdf)",
+                "docx": "Word Document (*.docx)",
+                "json": "JSON Mindmap (*.json)",
+            }
+            dest_str, _ = QFileDialog.getSaveFileName(
+                self,
+                "Chọn nơi lưu file xuất",
+                str(default_path),
+                filters.get(ext, "All Files (*.*)"),
+            )
+            if not dest_str:
+                return
+            dest_path = Path(dest_str)
         try:
             saved = self._ctx.export_service.export_mindmap(
-                self._mindmap_id, Path(dest_str), opts
+                self._mindmap_id, dest_path, opts
             )
         except Exception as exc:
             QMessageBox.critical(self, "Lỗi xuất file", str(exc))
