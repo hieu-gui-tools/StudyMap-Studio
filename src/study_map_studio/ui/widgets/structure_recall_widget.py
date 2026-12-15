@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from qfluentwidgets import isDarkTheme
 
 from study_map_studio.ai_prompt.providers import AIProviderConfig, invoke_ai_provider
 from study_map_studio.core.coordinator import BackgroundWorker
@@ -62,6 +63,52 @@ from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.themes.app_theme import normalize_theme_name
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.utils.text import normalize_vi_search
+
+_CLOZE_DEPTH_PALETTE_LIGHT: tuple[tuple[str, str, str, str, str], ...] = (
+    ("#EFF6FF", "#BFDBFE", "#2563EB", "#DBEAFE", "#1D4ED8"),  # Cấp 1 - Blue
+    ("#ECFDF5", "#A7F3D0", "#059669", "#D1FAE5", "#047857"),  # Cấp 2 - Emerald
+    ("#FFFBEB", "#FDE68A", "#D97706", "#FEF3C7", "#B45309"),  # Cấp 3 - Amber
+    ("#F5F3FF", "#DDD6FE", "#7C3AED", "#EDE9FE", "#6D28D9"),  # Cấp 4 - Violet
+    ("#FFF1F2", "#FECDD3", "#E11D48", "#FFE4E6", "#BE123C"),  # Cấp 5+ - Rose
+)
+
+_CLOZE_DEPTH_PALETTE_DARK: tuple[tuple[str, str, str, str, str], ...] = (
+    ("#172536", "#28415F", "#60A5FA", "#1E3A5F", "#93C5FD"),  # Cấp 1 - Blue
+    ("#132A24", "#214B3F", "#34D399", "#164336", "#6EE7B7"),  # Cấp 2 - Emerald
+    ("#2B2214", "#533F1D", "#FBBF24", "#473415", "#FDE68A"),  # Cấp 3 - Amber
+    ("#231B36", "#423266", "#A78BFA", "#352657", "#DDD6FE"),  # Cấp 4 - Violet
+    ("#2D1922", "#5A2A3E", "#FB7185", "#4C1D32", "#FECDD3"),  # Cấp 5+ - Rose
+)
+
+
+def _style_cloze_slot_card(
+    card: QFrame, path_lbl: QLabel, depth: int, *, is_dark: bool
+) -> None:
+    """Apply soft depth-tinted background, left accent bar & pill badge matching Mindmap depth."""
+    palette = _CLOZE_DEPTH_PALETTE_DARK if is_dark else _CLOZE_DEPTH_PALETTE_LIGHT
+    bg, border, accent, badge_bg, badge_fg = palette[(max(1, depth) - 1) % len(palette)]
+    indent_px = min(48, max(0, depth - 1) * 16)
+    card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    card.setStyleSheet(
+        f"QFrame#clozeSlotCard {{"
+        f"  background-color: {bg};"
+        f"  border: 1px solid {border};"
+        f"  border-left: 4px solid {accent};"
+        f"  border-radius: 8px;"
+        f"  margin-left: {indent_px}px;"
+        f"}}"
+    )
+    path_lbl.setStyleSheet(
+        f"QLabel {{"
+        f"  background-color: {badge_bg};"
+        f"  color: {badge_fg};"
+        f"  border: 1px solid {border};"
+        f"  border-radius: 10px;"
+        f"  padding: 2px 9px;"
+        f"  font-weight: 700;"
+        f"  font-size: 11.5px;"
+        f"}}"
+    )
 
 
 def _safe_clear_layout(layout: QLayout) -> None:
@@ -430,6 +477,8 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_labels: dict[str, QLabel] = {}
         self._slot_hint_levels: dict[str, int] = {}
         self._slot_cards: dict[str, QFrame] = {}
+        self._slot_path_labels: dict[str, QLabel] = {}
+        self._slot_depths: dict[str, int] = {}
         self._wordbank_terms: list[tuple[str, str]] = []
         self._wordbank_pills: list[tuple[str, str, QPushButton]] = []
         self._wordbank_total_counts: dict[str, int] = {}
@@ -1314,10 +1363,19 @@ class StructureRecallWidget(QWidget):
             self.s2_canvas.fit_to_screen()
 
     def refresh_theme(self) -> None:
-        is_dark = normalize_theme_name(self._ctx.config.get("theme", "light")) == "dark"
+        is_dark = self._is_dark()
         self._suggestion_popup.apply_theme(is_dark)
+        self._apply_slot_card_themes()
         self.s1_feedback_view.setHtml(render_feedback_html(self._s1_feedback_md, is_dark=is_dark))
         self.s2_feedback_view.setHtml(render_feedback_html(self._s2_feedback_md, is_dark=is_dark))
+
+    def _apply_slot_card_themes(self) -> None:
+        is_dark = self._is_dark()
+        for nid, card in self._slot_cards.items():
+            path_lbl = self._slot_path_labels.get(nid)
+            depth = self._slot_depths.get(nid, 1)
+            if path_lbl is not None:
+                _style_cloze_slot_card(card, path_lbl, depth, is_dark=is_dark)
 
     def cleanup(self) -> None:
         self._suggestion_popup.hide()
@@ -1333,6 +1391,8 @@ class StructureRecallWidget(QWidget):
             self._focus_conn_connected = False
 
     def _is_dark(self) -> bool:
+        if self.window() is not self:
+            return bool(isDarkTheme())
         return normalize_theme_name(self._ctx.config.get("theme", "light")) == "dark"
 
     def _set_s1_feedback(self, md: str) -> None:
@@ -2071,6 +2131,8 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_labels.clear()
         self._slot_hint_levels.clear()
         self._slot_cards.clear()
+        self._slot_path_labels.clear()
+        self._slot_depths.clear()
         self._active_blank_edit = None
         _safe_clear_layout(self._s2_slots_layout)
 
@@ -2107,16 +2169,17 @@ class StructureRecallWidget(QWidget):
                 ]
 
             card = QFrame()
-            card.setObjectName("SubCard")
+            card.setObjectName("clozeSlotCard")
             c_lay = QVBoxLayout(card)
-            indent_left = 10 + max(0, slot.depth - 1) * 18
-            c_lay.setContentsMargins(indent_left, 8, 10, 8)
+            c_lay.setContentsMargins(12, 8, 10, 8)
             c_lay.setSpacing(6)
 
             hdr = QHBoxLayout()
             hdr.setSpacing(6)
             path_lbl = QLabel(f"{slot.path_label}  •  Cấp {slot.depth}")
-            path_lbl.setObjectName("badgePill")
+            _style_cloze_slot_card(card, path_lbl, slot.depth, is_dark=self._is_dark())
+            self._slot_path_labels[slot.node_id] = path_lbl
+            self._slot_depths[slot.node_id] = slot.depth
             hdr.addWidget(path_lbl)
 
             if slot.depth > 1:

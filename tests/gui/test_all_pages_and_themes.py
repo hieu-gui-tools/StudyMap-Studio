@@ -439,7 +439,22 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert rp.s1_right_card.isHidden() is False
     assert rp.s2_right_card.isVisible() is True
 
+    # Depth-level color coding on Stage 2 Cloze cards updates cleanly across Light/Dark themes
+    lvl1_slot = next(s for s in rp._s2_slots if s.depth == 1)
+    lvl2_slot = next(s for s in rp._s2_slots if s.depth == 2)
+    win.apply_theme("light", persist=False)
+    light_c1_ss = rp._slot_cards[lvl1_slot.node_id].styleSheet()
+    light_c2_ss = rp._slot_cards[lvl2_slot.node_id].styleSheet()
+    assert light_c1_ss != light_c2_ss
+    assert "#EFF6FF" in light_c1_ss
+    assert "#ECFDF5" in light_c2_ss
+
     win.apply_theme("dark", persist=False)
+    dark_c1_ss = rp._slot_cards[lvl1_slot.node_id].styleSheet()
+    dark_c2_ss = rp._slot_cards[lvl2_slot.node_id].styleSheet()
+    assert dark_c1_ss != dark_c2_ss
+    assert "#172536" in dark_c1_ss
+    assert "#132A24" in dark_c2_ss
     win.apply_theme("light", persist=False)
 
     # Settings Page: Global Mindmap Theme applies across all cards
