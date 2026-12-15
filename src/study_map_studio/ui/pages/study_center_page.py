@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+from typing import Any
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -54,10 +57,17 @@ class StudyCenterPage(QWidget):
         self._area_expanded = False
         self._filter_visible_pref = True
         self._recall_visible_pref = True
+        self._restoring_state = False
+        self._restored_workspace_id: str | None = None
+        self._current_loaded_mindmap_id: str | None = None
         self._filtered_items = []
         self._study_timer = QTimer(self)
         self._study_timer.setInterval(1000)
         self._study_timer.timeout.connect(self._tick_timer)
+        self._save_state_timer = QTimer(self)
+        self._save_state_timer.setSingleShot(True)
+        self._save_state_timer.setInterval(450)
+        self._save_state_timer.timeout.connect(self.flush_study_state)
 
         outer = QVBoxLayout(self)
         self._outer_layout = outer
@@ -129,7 +139,9 @@ class StudyCenterPage(QWidget):
             ("focus", "Chế độ Tập trung (Focus Mode)"),
         ):
             self.mode_combo.addItem(lbl, k)
-        self.mode_combo.currentIndexChanged.connect(lambda _i: self._apply_study_mode())
+        self.mode_combo.currentIndexChanged.connect(
+            lambda _i: self._apply_study_mode(user_triggered=True)
+        )
         c_lay.addWidget(self.mode_combo)
 
         self.branch_combo = QComboBox()
@@ -248,6 +260,7 @@ class StudyCenterPage(QWidget):
         self.recall_practice.next_requested.connect(lambda: self._step_mindmap(1))
         self.recall_practice.toggle_filter_requested.connect(self._on_toggle_filter_clicked)
         self.recall_practice.expand_area_requested.connect(self.set_study_area_expanded)
+        self.recall_practice.state_changed.connect(self._schedule_save_state)
         self.tabs.addTab(self.recall_practice, "2. Luyện Dựng Nhánh && Điền Ý")
 
         # --- Tab 3: Notes & Bookmarks ---
@@ -261,7 +274,7 @@ class StudyCenterPage(QWidget):
         self.nb_search.setPlaceholderText("Tìm kiếm ghi chú cá nhân và kiến thức đánh dấu...")
         self.nb_search.textChanged.connect(lambda _t: self._refresh_notes_bookmarks())
         self.nb_bm_only = QCheckBox("Chỉ hiện mục đã đánh dấu ★")
-        self.nb_bm_only.toggled.connect(lambda _c: self._refresh_notes_bookmarks())
+        self.nb_bm_only.toggled.connect(lambda _c: (self._refresh_notes_bookmarks(), self._schedule_save_state()))
         nb_top.addWidget(self.nb_search, 1)
         nb_top.addWidget(self.nb_bm_only)
 
@@ -312,13 +325,147 @@ class StudyCenterPage(QWidget):
             }
         )
         self.controller.structure_changed.connect(self._rebuild_scene)
+        self.controller.structure_changed.connect(self._schedule_save_state)
         self.controller.selection_changed.connect(self._on_selection_changed)
+        self.controller.selection_changed.connect(self._schedule_save_state)
+
+    def _schedule_save_state(self, *_args: object) -> None:
+        if not self._restoring_state:
+            self._save_state_timer.start()
+
+    def _capture_mindmap_progress(self) -> dict[str, Any]:
+        return {
+            "study_mode": str(self.mode_combo.currentData() or "progressive"),
+            "expanded_ids": sorted(self.controller.view_state.expanded_ids),
+            "masked_ids": sorted(self._masked_ids),
+            "selected_node_id": self.controller.view_state.selected_node_id,
+            "selected_branch_id": self.branch_combo.currentData(),
+            "recall": self.recall_practice.export_mindmap_progress(),
+        }
+
+    def _save_mindmap_progress_only(self, mindmap_id: str, *, persist: bool = True) -> None:
+        if not mindmap_id:
+            return
+        raw_state = self._ctx.config.get("study_center_state", {})
+        state: dict[str, Any] = copy.deepcopy(raw_state) if isinstance(raw_state, dict) else {}
+        mindmaps = state.get("mindmaps")
+        if not isinstance(mindmaps, dict):
+            mindmaps = {}
+        mindmaps.pop(mindmap_id, None)
+        mindmaps[mindmap_id] = self._capture_mindmap_progress()
+        while len(mindmaps) > 80:
+            oldest = next(iter(mindmaps))
+            mindmaps.pop(oldest, None)
+        state["mindmaps"] = mindmaps
+        self._ctx.config.set("study_center_state", state, persist=persist)
+
+    def flush_study_state(self, *, persist: bool = True) -> None:
+        if self._restoring_state or not self._ctx.workspace_id:
+            return
+        self._save_state_timer.stop()
+        raw_state = self._ctx.config.get("study_center_state", {})
+        state: dict[str, Any] = copy.deepcopy(raw_state) if isinstance(raw_state, dict) else {}
+        workspaces = state.get("workspaces")
+        if not isinstance(workspaces, dict):
+            workspaces = {}
+        mindmaps = state.get("mindmaps")
+        if not isinstance(mindmaps, dict):
+            mindmaps = {}
+
+        cur_mid = self.mm_combo.currentData()
+        workspaces[self._ctx.workspace_id] = {
+            "active_tab": int(self.tabs.currentIndex()),
+            "subject_id": self.filter_bar.subject_id,
+            "topic_id": self.filter_bar.topic_id,
+            "outline_set_id": self.filter_bar.outline_set_id,
+            "starred_only": bool(self.filter_bar.starred_only),
+            "selected_mindmap_id": str(cur_mid) if cur_mid else None,
+            "study_mode": str(self.mode_combo.currentData() or "progressive"),
+            "selected_branch_id": self.branch_combo.currentData(),
+            "filter_visible": bool(self._filter_visible_pref),
+            "recall_visible": bool(self._recall_visible_pref),
+            "area_expanded": bool(self._area_expanded),
+            "nb_bm_only": bool(self.nb_bm_only.isChecked()),
+            "recall_prefs": self.recall_practice.export_practice_prefs(),
+        }
+
+        active_mid = self._current_loaded_mindmap_id or self.controller.mindmap_id
+        if active_mid:
+            mindmaps.pop(active_mid, None)
+            mindmaps[active_mid] = self._capture_mindmap_progress()
+            while len(mindmaps) > 80:
+                oldest = next(iter(mindmaps))
+                mindmaps.pop(oldest, None)
+
+        state["workspaces"] = workspaces
+        state["mindmaps"] = mindmaps
+        self._ctx.config.set("study_center_state", state, persist=persist)
 
     def refresh_data(self) -> None:
         self.filter_bar.reload_options(self._ctx.workspace_id)
-        self._apply_filters()
+        if self._restored_workspace_id != self._ctx.workspace_id:
+            self._restore_study_center_state()
+        else:
+            self._apply_filters()
 
-    def _apply_filters(self) -> None:
+    def _restore_study_center_state(self) -> None:
+        raw_state = self._ctx.config.get("study_center_state", {})
+        workspaces = raw_state.get("workspaces", {}) if isinstance(raw_state, dict) else {}
+        ws_state = workspaces.get(self._ctx.workspace_id, {}) if isinstance(workspaces, dict) else {}
+        self._restored_workspace_id = self._ctx.workspace_id
+        if not isinstance(ws_state, dict) or not ws_state:
+            self._apply_filters()
+            return
+
+        prev_restoring = self._restoring_state
+        self._restoring_state = True
+        try:
+            self.filter_bar.set_filters(
+                subject_id=ws_state.get("subject_id"),
+                topic_id=ws_state.get("topic_id"),
+                outline_set_id=ws_state.get("outline_set_id"),
+                starred_only=bool(ws_state.get("starred_only", False)),
+                emit_signal=False,
+            )
+            self._filter_visible_pref = bool(ws_state.get("filter_visible", True))
+            self._recall_visible_pref = bool(ws_state.get("recall_visible", True))
+            self.recall_card.setVisible(self._recall_visible_pref)
+            self.toggle_recall_btn.blockSignals(True)
+            self.toggle_recall_btn.setChecked(self._recall_visible_pref)
+            self.toggle_recall_btn.blockSignals(False)
+
+            self.nb_bm_only.blockSignals(True)
+            self.nb_bm_only.setChecked(bool(ws_state.get("nb_bm_only", False)))
+            self.nb_bm_only.blockSignals(False)
+
+            saved_mode = str(ws_state.get("study_mode") or "")
+            if saved_mode:
+                m_idx = self.mode_combo.findData(saved_mode)
+                if m_idx >= 0:
+                    self.mode_combo.blockSignals(True)
+                    self.mode_combo.setCurrentIndex(m_idx)
+                    self.mode_combo.blockSignals(False)
+
+            self.recall_practice.restore_practice_prefs(ws_state.get("recall_prefs") or {})
+
+            self._apply_filters(preferred_mindmap_id=ws_state.get("selected_mindmap_id"))
+
+            saved_tab = int(ws_state.get("active_tab", 0) or 0)
+            if 0 <= saved_tab < self.tabs.count():
+                self.tabs.blockSignals(True)
+                self.tabs.setCurrentIndex(saved_tab)
+                self.tabs.blockSignals(False)
+
+            area_exp = bool(ws_state.get("area_expanded", False))
+            self.set_study_area_expanded(area_exp)
+            if not area_exp:
+                self._on_toggle_filter_clicked(self._filter_visible_pref)
+            if saved_tab == 1:
+                QTimer.singleShot(25, self.recall_practice.fit_active_canvas)
+        finally:
+            self._restoring_state = prev_restoring
+
+    def _apply_filters(self, *, preferred_mindmap_id: str | None = None) -> None:
         items = self._ctx.mindmap_service.list_mindmaps(
             self._ctx.workspace_id,
             subject_id=self.filter_bar.subject_id,
@@ -329,7 +476,7 @@ class StudyCenterPage(QWidget):
         self._filtered_items = items
         self.filter_bar.set_count_text(f"{len(items)} Mindmap")
 
-        cur_id = self.mm_combo.currentData()
+        cur_id = preferred_mindmap_id if preferred_mindmap_id is not None else self.mm_combo.currentData()
         self.mm_combo.blockSignals(True)
         try:
             self.mm_combo.clear()
@@ -348,6 +495,7 @@ class StudyCenterPage(QWidget):
 
         selected_id = self.mm_combo.currentData()
         if not selected_id:
+            self._current_loaded_mindmap_id = None
             self._masked_ids.clear()
             self._ratings.clear()
             self.branch_combo.blockSignals(True)
@@ -381,6 +529,7 @@ class StudyCenterPage(QWidget):
         self._sync_nav_and_star_buttons()
         self._refresh_notes_bookmarks()
         self._sync_filter_button_badge()
+        self._schedule_save_state()
 
     def _sync_nav_and_star_buttons(self) -> None:
         mid = self.mm_combo.currentData()
@@ -457,6 +606,7 @@ class StudyCenterPage(QWidget):
         self.recall_practice.set_expanded_mode(self._area_expanded)
         if self.controller.mindmap_id:
             QTimer.singleShot(25, self.canvas.fit_to_screen)
+        self._schedule_save_state()
 
     def _on_toggle_filter_clicked(self, checked: bool) -> None:
         if self._area_expanded and checked:
@@ -474,12 +624,14 @@ class StudyCenterPage(QWidget):
             btn.setChecked(bool(checked))
             btn.blockSignals(False)
         self._sync_filter_button_badge()
+        self._schedule_save_state()
 
     def _on_toggle_recall_clicked(self, checked: bool) -> None:
         self._recall_visible_pref = bool(checked)
         self.recall_card.setVisible(bool(checked))
         if self.controller.mindmap_id:
             QTimer.singleShot(25, self.canvas.fit_to_screen)
+        self._schedule_save_state()
 
     def _sync_filter_button_badge(self) -> None:
         label = (
@@ -496,18 +648,91 @@ class StudyCenterPage(QWidget):
             QTimer.singleShot(25, self.canvas.fit_to_screen)
         elif idx == 1:
             QTimer.singleShot(25, self.recall_practice.fit_active_canvas)
+        self._schedule_save_state()
 
     def refresh_theme(self) -> None:
         self.recall_practice.refresh_theme()
 
     def cleanup(self) -> None:
+        self._save_state_timer.stop()
+        if self._session_id is not None:
+            self._study_timer.stop()
+            try:
+                self._ctx.study_mode_service.end_session(
+                    self._session_id,
+                    duration_seconds=self._elapsed_seconds,
+                    nodes_reviewed=self._nodes_reviewed,
+                )
+            except Exception:
+                pass
+            self._session_id = None
+        self.flush_study_state(persist=True)
         self.recall_practice.cleanup()
+
+    def _restore_mindmap_specific_state(self, mindmap_id: str) -> None:
+        raw_state = self._ctx.config.get("study_center_state", {})
+        mindmaps = raw_state.get("mindmaps", {}) if isinstance(raw_state, dict) else {}
+        saved_mm = mindmaps.get(mindmap_id) if isinstance(mindmaps, dict) else None
+        if not isinstance(saved_mm, dict) or not saved_mm:
+            return
+
+        prev_restoring = self._restoring_state
+        self._restoring_state = True
+        try:
+            cur_mode = str(self.mode_combo.currentData() or "progressive")
+            if saved_mm.get("study_mode") == cur_mode:
+                if cur_mode == "one_branch":
+                    saved_bid = saved_mm.get("selected_branch_id")
+                    if saved_bid:
+                        b_idx = self.branch_combo.findData(saved_bid)
+                        if b_idx >= 0:
+                            self.branch_combo.blockSignals(True)
+                            self.branch_combo.setCurrentIndex(b_idx)
+                            self.branch_combo.blockSignals(False)
+                            self._apply_one_branch()
+
+                saved_exp = saved_mm.get("expanded_ids")
+                if isinstance(saved_exp, list):
+                    valid_exp = {str(nid) for nid in saved_exp if str(nid) in self.controller.nodes}
+                    if valid_exp:
+                        self.controller.view_state.expanded_ids = valid_exp
+
+                if "masked_ids" in saved_mm and isinstance(saved_mm.get("masked_ids"), list):
+                    self._masked_ids = {
+                        str(nid)
+                        for nid in saved_mm["masked_ids"]
+                        if str(nid) in self.controller.nodes and str(nid) != self.controller.root_id
+                    }
+
+                sel_nid = saved_mm.get("selected_node_id")
+                if sel_nid and str(sel_nid) in self.controller.nodes:
+                    self.controller.view_state.selected_node_id = str(sel_nid)
+                self._rebuild_scene()
+                if self.controller.view_state.selected_node_id:
+                    self._on_selection_changed(self.controller.view_state.selected_node_id)
+
+            recall_saved = saved_mm.get("recall")
+            if isinstance(recall_saved, dict):
+                self.recall_practice.restore_mindmap_progress(recall_saved)
+        finally:
+            self._restoring_state = prev_restoring
 
     def _load_selected_mindmap(self) -> None:
         mid = self.mm_combo.currentData()
         if not mid:
             return
-        agg = self._ctx.mindmap_service.load_mindmap(str(mid))
+        new_mid = str(mid)
+        prev_mid = self._current_loaded_mindmap_id
+        if (
+            not self._restoring_state
+            and prev_mid
+            and prev_mid != new_mid
+            and self.controller.mindmap_id == prev_mid
+        ):
+            self._save_mindmap_progress_only(prev_mid, persist=True)
+
+        agg = self._ctx.mindmap_service.load_mindmap(new_mid)
+        self._current_loaded_mindmap_id = agg.mindmap_id
         self.controller.load_document(
             agg.mindmap_id,
             agg.title,
@@ -528,9 +753,11 @@ class StudyCenterPage(QWidget):
 
         self._sync_nav_and_star_buttons()
         self.recall_practice.set_mindmap(agg)
-        self._apply_study_mode()
+        self._apply_study_mode(user_triggered=False)
+        self._restore_mindmap_specific_state(agg.mindmap_id)
+        self._schedule_save_state()
 
-    def _apply_study_mode(self) -> None:
+    def _apply_study_mode(self, *, user_triggered: bool = True) -> None:
         if not self.controller.root_id:
             return
         mode = str(self.mode_combo.currentData())
@@ -550,9 +777,11 @@ class StudyCenterPage(QWidget):
             self.controller.collapse_all()
             self.controller.expand_to_level(1)
             self._rebuild_scene()
-        if mode == "focus":
+        if mode == "focus" and user_triggered:
             self.set_study_area_expanded(True)
         QTimer.singleShot(25, self.canvas.fit_to_screen)
+        if user_triggered:
+            self._schedule_save_state()
 
     def _apply_one_branch(self) -> None:
         if not self.controller.root_id:
@@ -563,6 +792,7 @@ class StudyCenterPage(QWidget):
         if bid:
             self.controller.expand_branch(str(bid))
         self._rebuild_scene()
+        self._schedule_save_state()
 
     def _hide_children_nodes(self) -> None:
         if self.controller.root_id:
@@ -574,10 +804,12 @@ class StudyCenterPage(QWidget):
         self._rebuild_scene()
         if self.controller.mindmap_id:
             QTimer.singleShot(25, self.canvas.fit_to_screen)
+        self._schedule_save_state()
 
     def _reveal_all_nodes(self) -> None:
         self._masked_ids.clear()
         self._rebuild_scene()
+        self._schedule_save_state()
 
     def _reveal_next_node(self) -> None:
         ordered = sorted(
@@ -589,6 +821,7 @@ class StudyCenterPage(QWidget):
                 self.controller.reveal_node(nd.id)
                 self._rebuild_scene()
                 self.canvas.center_on_node(nd.id)
+                self._schedule_save_state()
                 return
 
     def _on_study_node_clicked(self, node_id: str) -> None:
@@ -597,6 +830,7 @@ class StudyCenterPage(QWidget):
             self._nodes_reviewed += 1
         self.controller.select_node(node_id)
         self._rebuild_scene()
+        self._schedule_save_state()
 
     def _on_selection_changed(self, node_id: str) -> None:
         nd = self.controller.nodes.get(node_id)

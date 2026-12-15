@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ai_api_key": "",
     "ai_base_url": "",
     "ai_model": "",
+    "study_center_state": {},
 }
 
 

@@ -575,3 +575,74 @@ def test_wordbank_repeat_counts_and_never_disabled(qtbot, app_ctx: AppContext) -
 
     rp.cleanup()
     rp.close()
+
+
+def test_study_center_state_persistence_across_reopen(qtbot, app_ctx: AppContext) -> None:
+    outline_id = app_ctx.demo_service.seed_physiology_demo(app_ctx.workspace_id)
+    rows, _ = app_ctx.outline_service.get_outline_questions(outline_id)
+    target_mm_id = rows[1].mindmap_id or rows[0].mindmap_id
+    assert target_mm_id is not None
+
+    win1 = StudyMapMainWindow(app_ctx, QIcon())
+    qtbot.addWidget(win1)
+    win1.resize(1200, 760)
+    win1.show()
+    win1.switchTo(win1.study_center_page)
+    qtbot.wait(25)
+
+    sc1 = win1.study_center_page
+    sc1.filter_bar.set_filters(outline_set_id=outline_id)
+    mm_idx = sc1.mm_combo.findData(target_mm_id)
+    assert mm_idx >= 0
+    sc1.mm_combo.setCurrentIndex(mm_idx)
+
+    hr_idx = sc1.mode_combo.findData("hide_reveal")
+    assert hr_idx >= 0
+    sc1.mode_combo.setCurrentIndex(hr_idx)
+    masked_before = len(sc1._masked_ids)
+    sc1._reveal_next_node()
+    assert len(sc1._masked_ids) == masked_before - 1
+
+    sc1.tabs.setCurrentIndex(1)
+    rp1 = sc1.recall_practice
+    rp1.set_depth_level(2)
+    rp1.add_structure_child(parent_id=rp1.s1_ctrl.root_id)
+    rp1.add_structure_child(parent_id=rp1.s1_ctrl.root_id)
+    assert len(rp1.s1_ctrl.nodes) == 3
+
+    rp1.set_stage(1)
+    rp1.s2_wordbank_btn.setChecked(True)
+    rp1.toggle_side_btn.click()
+    first_slot = rp1._s2_slots[0]
+    saved_val = first_slot.cloze_blanks[0].answer
+    rp1._slot_blank_inputs[first_slot.node_id][0].setText(saved_val)
+    qtbot.wait(25)
+
+    win1.cleanup()
+    win1.close()
+
+    # Reload config cleanly from disk & open a brand-new window
+    app_ctx.config.load()
+    win2 = StudyMapMainWindow(app_ctx, QIcon())
+    qtbot.addWidget(win2)
+    win2.resize(1200, 760)
+    win2.show()
+    win2.switchTo(win2.study_center_page)
+    qtbot.wait(30)
+
+    sc2 = win2.study_center_page
+    rp2 = sc2.recall_practice
+    assert sc2.filter_bar.outline_set_id == outline_id
+    assert sc2.mm_combo.currentData() == target_mm_id
+    assert sc2.tabs.currentIndex() == 1
+    assert sc2.mode_combo.currentData() == "hide_reveal"
+    assert len(sc2._masked_ids) == masked_before - 1
+    assert rp2._max_depth == 2
+    assert rp2._stage_index == 1
+    assert len(rp2.s1_ctrl.nodes) == 3
+    assert rp2.s2_wordbank_btn.isChecked() is True
+    assert rp2.toggle_side_btn.isChecked() is False
+    assert rp2._slot_blank_inputs[first_slot.node_id][0].text() == saved_val
+
+    win2.cleanup()
+    win2.close()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import uuid
+from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -301,6 +302,7 @@ class StructureRecallWidget(QWidget):
     next_requested = Signal()
     toggle_filter_requested = Signal(bool)
     expand_area_requested = Signal(bool)
+    state_changed = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -311,6 +313,7 @@ class StructureRecallWidget(QWidget):
         self._agg: MindmapAggregate | None = None
         self._max_depth: int = 1  # 1 | 2 | 3 | 0 (All)
         self._stage_index: int = 0  # 0 = Structure Builder, 1 = Fill & AI Review
+        self._restoring_state: bool = False
         self._s1_result: StructureCheckResult | None = None
         self._s2_slots: list[BranchFillSlot] = []
         self._s2_answers: dict[str, str] = {}
@@ -484,7 +487,7 @@ class StructureRecallWidget(QWidget):
         self.s1_reset_btn.setProperty("compactIcon", True)
         self.s1_reset_btn.setFixedHeight(30)
         self.s1_reset_btn.setToolTip("Xóa toàn bộ nhánh để dựng lại từ đầu")
-        self.s1_reset_btn.clicked.connect(self.reset_stage1_skeleton)
+        self.s1_reset_btn.clicked.connect(self._on_user_reset_stage1)
 
         self.s1_fit_btn = QPushButton("⛶")
         self.s1_fit_btn.setProperty("compactIcon", True)
@@ -947,6 +950,183 @@ class StructureRecallWidget(QWidget):
         self.prev_btn.setEnabled(can_prev)
         self.next_btn.setEnabled(can_next)
 
+    def _emit_state_changed(self) -> None:
+        if not self._restoring_state:
+            self.state_changed.emit()
+
+    def export_practice_prefs(self) -> dict[str, Any]:
+        return {
+            "stage": int(self._stage_index),
+            "max_depth": int(self._max_depth),
+            "cloze_mode": str(self.s2_mode_combo.currentData() or "cloze_smart"),
+            "wordbank_open": bool(self.s2_wordbank_btn.isChecked()),
+            "side_panel_visible": bool(self.toggle_side_btn.isChecked()),
+        }
+
+    def restore_practice_prefs(self, prefs: dict[str, Any]) -> None:
+        if not isinstance(prefs, dict) or not prefs:
+            return
+        self._restoring_state = True
+        try:
+            if "max_depth" in prefs:
+                try:
+                    d_val = int(prefs["max_depth"])
+                    if d_val in (0, 1, 2, 3):
+                        self.set_depth_level(d_val)
+                except (TypeError, ValueError):
+                    pass
+
+            cloze_mode = str(prefs.get("cloze_mode") or "")
+            if cloze_mode:
+                c_idx = self.s2_mode_combo.findData(cloze_mode)
+                if c_idx >= 0 and c_idx != self.s2_mode_combo.currentIndex():
+                    self.s2_mode_combo.blockSignals(True)
+                    self.s2_mode_combo.setCurrentIndex(c_idx)
+                    self.s2_mode_combo.blockSignals(False)
+                    if self._agg is not None:
+                        self._rebuild_stage2_slots()
+
+            if "stage" in prefs:
+                try:
+                    self.set_stage(int(prefs["stage"]))
+                except (TypeError, ValueError):
+                    pass
+
+            if "side_panel_visible" in prefs:
+                self.set_side_panel_visible(bool(prefs["side_panel_visible"]))
+
+            if "wordbank_open" in prefs:
+                want_wb = bool(prefs["wordbank_open"])
+                self.s2_wordbank_btn.setChecked(want_wb)
+                self._set_wordbank_expanded(False)
+        finally:
+            self._restoring_state = False
+
+    def export_mindmap_progress(self) -> dict[str, Any]:
+        if self._agg is None:
+            return {}
+        root_id = self.s1_ctrl.root_id or "user_root"
+        s1_nodes: list[dict[str, Any]] = []
+        for nd in sorted(
+            self.s1_ctrl.nodes.values(), key=lambda x: (x.depth, x.sort_order, x.id)
+        ):
+            if nd.id == root_id or not nd.parent_id:
+                continue
+            s1_nodes.append(
+                {
+                    "id": nd.id,
+                    "parent_id": nd.parent_id,
+                    "title": nd.title,
+                    "depth": int(nd.depth),
+                    "sort_order": int(nd.sort_order),
+                }
+            )
+        s2_blanks = {
+            nid: list(vals)
+            for nid, vals in self._s2_blank_answers.items()
+            if any(v.strip() for v in vals)
+        }
+        return {
+            "s1_depth": int(self._max_depth),
+            "s1_nodes": s1_nodes,
+            "s2_cloze_mode": str(self.s2_mode_combo.currentData() or "cloze_smart"),
+            "s2_max_depth": int(self._max_depth),
+            "s2_blank_answers": s2_blanks,
+        }
+
+    def restore_mindmap_progress(self, progress: dict[str, Any]) -> None:
+        if self._agg is None or not isinstance(progress, dict) or not progress:
+            return
+        self._restoring_state = True
+        try:
+            # Restore Stage 1 branch skeleton if depth matches and saved branches exist
+            s1_saved = progress.get("s1_nodes")
+            if (
+                progress.get("s1_depth") == self._max_depth
+                and isinstance(s1_saved, list)
+                and s1_saved
+            ):
+                root_id = self.s1_ctrl.root_id or "user_root"
+                root_nd = self.s1_ctrl.nodes.get(root_id)
+                if root_nd is not None:
+                    nodes: dict[str, NodeData] = {root_id: root_nd}
+                    expanded: set[str] = {root_id}
+                    ordered = sorted(
+                        (x for x in s1_saved if isinstance(x, dict)),
+                        key=lambda x: (int(x.get("depth", 1)), int(x.get("sort_order", 0))),
+                    )
+                    for item in ordered:
+                        nid = str(item.get("id") or "").strip()
+                        pid = str(item.get("parent_id") or "").strip()
+                        if not nid or nid == root_id or pid not in nodes:
+                            continue
+                        p_depth = nodes[pid].depth
+                        d_val = p_depth + 1
+                        if self._max_depth > 0 and d_val > self._max_depth:
+                            continue
+                        nodes[pid].node_type = "root" if pid == root_id else "branch"
+                        expanded.add(pid)
+                        nodes[nid] = NodeData(
+                            id=nid,
+                            parent_id=pid,
+                            title=str(item.get("title") or "Nhánh"),
+                            sort_order=int(item.get("sort_order", 0)),
+                            depth=d_val,
+                            node_type="leaf",
+                        )
+                    if len(nodes) > 1:
+                        vs = ViewStateData(
+                            expanded_ids=expanded,
+                            selected_node_id=root_id,
+                            theme_id=self._agg.view_state.theme_id,
+                            connector_style=self._agg.view_state.connector_style,
+                        )
+                        self.s1_ctrl.load_document(
+                            mindmap_id=f"practice_{self._agg.mindmap_id}",
+                            title=root_nd.title,
+                            status="draft",
+                            root_id=root_id,
+                            nodes=nodes,
+                            view_state=vs,
+                        )
+                        self.s1_status_pill.setText(
+                            f"Đã khôi phục {len(nodes) - 1} nhánh ({depth_level_label(self._max_depth)})"
+                        )
+                        self._sync_s1_label_from_selection()
+
+            # Restore Stage 2 Cloze blank answers if mode matches
+            cur_mode = str(self.s2_mode_combo.currentData() or "cloze_smart")
+            saved_blanks = progress.get("s2_blank_answers")
+            if (
+                progress.get("s2_cloze_mode") == cur_mode
+                and isinstance(saved_blanks, dict)
+                and self._s2_slots
+            ):
+                restored_any = False
+                for slot in self._s2_slots:
+                    raw_arr = saved_blanks.get(slot.node_id)
+                    if not isinstance(raw_arr, list):
+                        continue
+                    b_count = max(1, len(slot.cloze_blanks))
+                    arr = [str(raw_arr[i]) if i < len(raw_arr) else "" for i in range(b_count)]
+                    self._s2_blank_answers[slot.node_id] = arr
+                    edits = self._slot_blank_inputs.get(slot.node_id, [])
+                    for idx, ed in enumerate(edits):
+                        if idx < len(arr):
+                            ed.blockSignals(True)
+                            ed.setText(arr[idx])
+                            self._apply_blank_status_style(ed, "")
+                            ed.blockSignals(False)
+                    if any(v.strip() for v in arr):
+                        self._s2_answers[slot.node_id] = render_filled_sentence(slot, arr)
+                        restored_any = True
+                if restored_any:
+                    self._sync_stage2_canvas(fit_view=False)
+                    if self._wordbank_pills:
+                        self._refresh_wordbank_counts(update_layout=self.s2_wordbank_card.isVisible())
+        finally:
+            self._restoring_state = False
+
     def set_depth_level(self, max_depth: int) -> None:
         self._max_depth = int(max_depth)
         self.s1_scene.quick_add_max_depth = self._max_depth
@@ -959,6 +1139,7 @@ class StructureRecallWidget(QWidget):
         if self._agg is not None:
             self.reset_stage1_skeleton()
             self._rebuild_stage2_slots()
+        self._emit_state_changed()
 
     def set_stage(self, stage_idx: int) -> None:
         self._stage_index = 1 if stage_idx == 1 else 0
@@ -974,6 +1155,7 @@ class StructureRecallWidget(QWidget):
                 QTimer.singleShot(25, self.s1_canvas.fit_to_screen)
             else:
                 QTimer.singleShot(25, self.s2_canvas.fit_to_screen)
+        self._emit_state_changed()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1002,6 +1184,7 @@ class StructureRecallWidget(QWidget):
         self.toggle_side_btn.setChecked(show)
         self.toggle_side_btn.blockSignals(False)
         QTimer.singleShot(25, self.fit_active_canvas)
+        self._emit_state_changed()
 
     def fit_active_canvas(self) -> None:
         if self._agg is None:
@@ -1049,6 +1232,10 @@ class StructureRecallWidget(QWidget):
     # ------------------------------------------------------------------
     # Stage 1: Interactive Branch Structure Builder
     # ------------------------------------------------------------------
+    def _on_user_reset_stage1(self) -> None:
+        self.reset_stage1_skeleton()
+        self._emit_state_changed()
+
     def reset_stage1_skeleton(self) -> None:
         if self._agg is None:
             return
@@ -1133,6 +1320,7 @@ class StructureRecallWidget(QWidget):
         self.s1_ctrl.view_state.selected_node_id = new_id
         self.s1_ctrl.structure_changed.emit()
         self.s1_ctrl.selection_changed.emit(new_id)
+        self._emit_state_changed()
         return new_id
 
     def add_structure_sibling(self) -> str | None:
@@ -1167,6 +1355,7 @@ class StructureRecallWidget(QWidget):
         self.s1_ctrl.view_state.selected_node_id = parent_id
         self.s1_ctrl.structure_changed.emit()
         self.s1_ctrl.selection_changed.emit(parent_id)
+        self._emit_state_changed()
 
     def _on_s1_node_selected(self, node_id: str) -> None:
         self.s1_ctrl.select_node(node_id)
@@ -1198,6 +1387,7 @@ class StructureRecallWidget(QWidget):
         if cleaned:
             self.s1_ctrl.nodes[nid].title = cleaned
             self.s1_scene.rebuild()
+            self._emit_state_changed()
 
     def _on_s1_canvas_shortcut(self, action: str) -> None:
         if action == "add_child":
@@ -1383,6 +1573,7 @@ class StructureRecallWidget(QWidget):
         self._slot_hint_levels.clear()
         self._s2_result = None
         self._rebuild_stage2_slots()
+        self._emit_state_changed()
 
     def _toggle_wordbank(self, checked: bool) -> None:
         self.s2_wordbank_card.setVisible(checked)
@@ -1393,6 +1584,7 @@ class StructureRecallWidget(QWidget):
             QTimer.singleShot(0, self._update_wordbank_height)
         else:
             self._wordbank_expanded = False
+        self._emit_state_changed()
 
     def _rebuild_wordbank_pills(self) -> None:
         self._wordbank_pills.clear()
@@ -1983,6 +2175,7 @@ class StructureRecallWidget(QWidget):
                 filled_text if filled_text else (slot.path_label if slot else "______")
             )
             self.s2_scene.rebuild()
+        self._emit_state_changed()
 
     def _on_slot_text_changed(self, node_id: str, text: str) -> None:
         self._on_blank_text_changed(node_id, 0, text)
@@ -2060,6 +2253,7 @@ class StructureRecallWidget(QWidget):
             self._rebuild_wordbank_pills()
         self._sync_stage2_canvas(fit_view=False)
         self.s2_score_lbl.setText(f"Đã xóa bài làm — {len(self._s2_slots)} nhánh sẵn sàng")
+        self._emit_state_changed()
 
     def check_fill_offline(self) -> FillCheckResult | None:
         if self._agg is None or not self._s2_slots:
