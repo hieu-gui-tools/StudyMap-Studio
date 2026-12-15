@@ -82,6 +82,105 @@ PROFESSOR_MODES: dict[str, dict[str, str]] = {
     },
 }
 
+SELECTION_AI_PROMPTS: tuple[dict[str, str], ...] = (
+    {
+        "id": "explain_deep",
+        "label": "🧠 Giải thích sâu đoạn này",
+        "instruction": (
+            "Giải mã rõ BẢN CHẤT & CƠ CHẾ đằng sau câu/đoạn người học vừa chọn: "
+            "vì sao nó lại diễn ra như vậy, từng bước nhân quả thế nào, tránh diễn giải chung chung."
+        ),
+    },
+    {
+        "id": "meaning_role",
+        "label": "💡 Nội dung này có ý nghĩa gì?",
+        "instruction": (
+            "Làm rõ Ý NGHĨA & VAI TRÒ của đoạn này trong toàn bộ chủ đề: "
+            "nó giải quyết vấn đề gì, liên kết với các phần khác ra sao và chuyện gì xảy ra nếu thiếu hoặc sai khâu này."
+        ),
+    },
+    {
+        "id": "example_analogy",
+        "label": "🌱 Lấy ví dụ thực tế & Ẩn dụ dễ hiểu",
+        "instruction": (
+            "Minh họa đoạn đang chọn bằng 1–2 VÍ DỤ THỰC TẾ cụ thể (hoặc tình huống lâm sàng/ứng dụng) "
+            "và 1 ẨN DỤ ĐỜI THƯỜNG thật dễ hình dung nhưng chính xác về khoa học."
+        ),
+    },
+    {
+        "id": "deduce_tip",
+        "label": "🗝️ Cách nhớ bản chất & Tự suy luận",
+        "instruction": (
+            "Chỉ ra MỎ NEO LOGIC và quy tắc suy ngược từ nguyên lý gốc để người học tự viết lại được ý này khi đi thi "
+            "mà không cần học vẹt máy móc."
+        ),
+    },
+    {
+        "id": "simplify_3bullets",
+        "label": "✂️ Diễn đạt đơn giản trong 3 ý chốt",
+        "instruction": (
+            "Viết lại thật dễ hiểu dành cho người mới đọc lần đầu, cô đọng đúng 3 gạch đầu dòng ngắn gọn và sắc nét."
+        ),
+    },
+    {
+        "id": "common_traps",
+        "label": "⚖️ Điểm dễ nhầm lẫn & Bẫy đề thi",
+        "instruction": (
+            "Chỉ rõ các cặp khái niệm dễ bị nhầm với đoạn này, 2–3 bẫy trắc nghiệm/vấn đáp phổ biến "
+            "và mẹo kiểm tra nhanh để phân biệt dứt điểm."
+        ),
+    },
+)
+
+
+def get_selection_prompt_spec(action_id: str) -> dict[str, str]:
+    """Return metadata for a curated selection quick-prompt preset."""
+    for spec in SELECTION_AI_PROMPTS:
+        if spec["id"] == action_id:
+            return spec
+    return SELECTION_AI_PROMPTS[0]
+
+
+def build_selection_prompt(
+    selected_text: str,
+    action_id: str = "explain_deep",
+    *,
+    topic_title: str = "",
+    lecture_context: str = "",
+    custom_question: str = "",
+) -> str:
+    """Build a focused AI prompt targeting a highlighted excerpt from a Professor lecture."""
+    snippet = " ".join(selected_text.strip().splitlines()).strip()
+    if len(snippet) > 1500:
+        snippet = snippet[:1500].rstrip() + "…"
+
+    ctx_trimmed = lecture_context.strip()
+    if len(ctx_trimmed) > 1400:
+        ctx_trimmed = ctx_trimmed[:1400].rstrip() + "\n…(lược bớt ngữ cảnh)…"
+
+    spec = get_selection_prompt_spec(action_id)
+    title_line = f"Chủ đề đang học: {topic_title.strip()}\n" if topic_title.strip() else ""
+    q_line = custom_question.strip()
+    task_instruction = (
+        f"Câu hỏi riêng của người học: {q_line}\n\nYêu cầu kèm theo: {spec['instruction']}"
+        if q_line
+        else f"Yêu cầu ({spec['label']}): {spec['instruction']}"
+    )
+    ctx_block = f"\n\nNGỮ CẢNH BÀI GIẢNG XUNG QUANH (tham khảo):\n{ctx_trimmed}" if ctx_trimmed else ""
+
+    return (
+        "Bạn là GIÁO SƯ & TRỢ GIẢNG CHUYÊN SÂU đang ngồi kèm trực tiếp 1-1 cho người học.\n"
+        f"{title_line}"
+        "Người học vừa BÔI ĐEN đoạn nội dung dưới đây trong bài giảng và muốn hiểu thật sâu.\n\n"
+        f"ĐOẠN ĐANG CHỌN:\n\"{snippet}\"\n\n"
+        f"{task_instruction}\n\n"
+        "CÁCH TRẢ LỜI:\n"
+        "- Đi thẳng vào trọng tâm đoạn được hỏi, trình bày ngắn gọn, mạch lạc bằng Markdown tiếng Việt.\n"
+        "- Có thể dùng **in đậm**, danh sách gạch đầu dòng, blockquote > cho mẹo nhớ, và công thức KaTeX ($...$) nếu cần.\n"
+        "- Tập trung giúp hiểu TẠI SAO và CÁCH SUY LUẬN, không chép lại lan man."
+        f"{ctx_block}"
+    )
+
 
 def _children_map(agg: MindmapAggregate) -> dict[str, list[NodeData]]:
     children: dict[str, list[NodeData]] = {}

@@ -524,6 +524,30 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     with fitz.open(str(auto_pdf)) as auto_doc:
         assert auto_doc.page_count >= 1
 
+    # Right-click selection AI quick-prompts & slide-in AnswerOverlay
+    ctx_menu = prof.build_reader_context_menu("Áp suất âm khoang màng phổi")
+    action_texts = [a.text() for a in ctx_menu.actions()]
+    assert any("Giải thích sâu đoạn này" in t for t in action_texts)
+    assert any("Nội dung này có ý nghĩa gì?" in t for t in action_texts)
+    assert any("Đặt câu hỏi riêng" in t for t in action_texts)
+    ctx_menu.deleteLater()
+
+    sel_prompt = prof.ask_ai_about_selection(
+        "Áp suất âm khoang màng phổi",
+        action_id="meaning_role",
+        animated=False,
+    )
+    assert "Áp suất âm khoang màng phổi" in sel_prompt
+    assert prof._answer_overlay is not None and prof._answer_overlay.isVisible() is True
+    assert QApplication.clipboard().text() == sel_prompt
+
+    prof._on_overlay_paste_answer("## Ý nghĩa\nGiúp phổi nở ($\\rightarrow$ giảm áp suất phế nang).")
+    assert "→ giảm áp suất phế nang" in prof._answer_overlay.to_plain_text()
+
+    win.apply_theme("dark", persist=False)
+    assert "#181b24" in prof._answer_overlay.viewer.toHtml().lower()
+    win.apply_theme("light", persist=False)
+
     exp_dlg = ExportStudioDialog(app_ctx, mm_id)
     qtbot.addWidget(exp_dlg)
     dlg_pdf_default = exp_dlg.default_export_path("pdf")

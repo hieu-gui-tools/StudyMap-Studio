@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import QPoint, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -42,14 +44,18 @@ from study_map_studio.export.professor_pdf_exporter import (
 )
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
+    SELECTION_AI_PROMPTS,
     build_offline_understanding_guide,
     build_professor_prompt,
+    build_selection_prompt,
+    get_selection_prompt_spec,
     render_professor_html,
 )
 from study_map_studio.services.mindmap_service import MindmapAggregate
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.themes.app_theme import normalize_theme_name
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
+from study_map_studio.ui.widgets.answer_overlay import AnswerOverlay
 
 
 class _PasteProfessorLectureDialog(QDialog):
@@ -143,9 +149,13 @@ class ProfessorExplainerWidget(QWidget):
         self._active_markdown = ""
         self._active_key = ""
         self._task_name = f"professor_explain_{id(self)}"
+        self._selection_task_name = f"professor_selection_{id(self)}"
         self._restoring_prefs = False
         self._saved_mode_pref = "deep_mechanism"
         self._saved_focus_node_id = ""
+        self._answer_overlay: AnswerOverlay | None = None
+        self._last_selected_text = ""
+        self._last_selection_action_id = "explain_deep"
 
         root_lay = QVBoxLayout(self)
         root_lay.setContentsMargins(10, 10, 10, 10)
@@ -336,6 +346,11 @@ class ProfessorExplainerWidget(QWidget):
         self.reader_view = QTextBrowser()
         self.reader_view.setOpenExternalLinks(True)
         self.reader_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.reader_view.setToolTip(
+            "Bôi đen câu/đoạn văn bất kỳ rồi bấm chuột phải để hỏi AI nhanh về nội dung đó."
+        )
+        self.reader_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.reader_view.customContextMenuRequested.connect(self._show_reader_context_menu)
         right_v.addWidget(self.reader_view, 1)
 
         splitter.addWidget(left_card)
@@ -376,7 +391,10 @@ class ProfessorExplainerWidget(QWidget):
         self.reader_view.setHtml(render_professor_html(md_text, dark=self._is_dark()))
 
     def refresh_theme(self) -> None:
-        self.reader_view.setHtml(render_professor_html(self._active_markdown, dark=self._is_dark()))
+        dark = self._is_dark()
+        self.reader_view.setHtml(render_professor_html(self._active_markdown, dark=dark))
+        if self._answer_overlay is not None:
+            self._answer_overlay.set_theme("dark" if dark else "light")
 
     def set_expanded_mode(self, expanded: bool) -> None:
         self.expand_btn.blockSignals(True)
@@ -877,3 +895,178 @@ class ProfessorExplainerWidget(QWidget):
 
     def cleanup(self) -> None:
         self._ctx.coordinator.release_task(self._task_name)
+        self._ctx.coordinator.release_task(self._selection_task_name)
+        if self._answer_overlay is not None:
+            self._answer_overlay.dispose()
+            self._answer_overlay = None
+
+    # --- Right-Click Text Selection -> Slide-in Right-Edge AI Answer Overlay ---
+
+    def _ensure_answer_overlay(self) -> AnswerOverlay:
+        if self._answer_overlay is None:
+            width = int(self._ctx.config.get("answer_overlay_width", 480) or 480)
+            theme = "dark" if self._is_dark() else "light"
+            overlay = AnswerOverlay(width=width, theme=theme, parent=None)
+            overlay.width_changed.connect(
+                lambda w: self._ctx.config.set("answer_overlay_width", int(w), persist=True)
+            )
+            overlay.follow_up_requested.connect(self._on_overlay_follow_up)
+            overlay.paste_answer_requested.connect(self._on_overlay_paste_answer)
+            self._answer_overlay = overlay
+        return self._answer_overlay
+
+    def build_reader_context_menu(self, selected_text: str) -> QMenu:
+        """Build right-click context menu for the lecture reader with curated AI quick-prompts."""
+        menu = QMenu(self.reader_view)
+        cleaned = selected_text.strip()
+
+        act_copy = menu.addAction("📋 Sao chép đoạn đang chọn")
+        act_copy.setEnabled(bool(cleaned))
+        act_copy.triggered.connect(self.reader_view.copy)
+
+        act_all = menu.addAction("Chọn toàn bộ bài giảng")
+        act_all.triggered.connect(self.reader_view.selectAll)
+        menu.addSeparator()
+
+        if cleaned:
+            hdr = menu.addAction("🤖 Hỏi Giáo sư AI về đoạn đang chọn:")
+            hdr.setEnabled(False)
+            for spec in SELECTION_AI_PROMPTS:
+                aid = spec["id"]
+                act = menu.addAction(spec["label"])
+                act.triggered.connect(
+                    lambda _checked=False, text=cleaned, preset=aid: self.ask_ai_about_selection(
+                        text, preset
+                    )
+                )
+            menu.addSeparator()
+            custom_act = menu.addAction("✏️ Đặt câu hỏi riêng cho AI...")
+            custom_act.triggered.connect(
+                lambda _checked=False, text=cleaned: self._ask_custom_selection_question(text)
+            )
+        else:
+            hint_act = menu.addAction("💡 Bôi đen một câu/đoạn văn để hỏi nhanh Giáo sư AI")
+            hint_act.setEnabled(False)
+
+        return menu
+
+    def _show_reader_context_menu(self, pos: QPoint) -> None:
+        selected = self.reader_view.textCursor().selectedText().replace("\u2029", "\n")
+        menu = self.build_reader_context_menu(selected)
+        menu.exec(self.reader_view.viewport().mapToGlobal(pos))
+
+    def _ask_custom_selection_question(self, selected_text: str) -> None:
+        q, ok = QInputDialog.getText(
+            self,
+            "Hỏi Giáo sư AI về đoạn đang chọn",
+            "Nhập câu hỏi của bạn về câu/đoạn vừa bôi đen:",
+        )
+        if ok and q.strip():
+            self.ask_ai_about_selection(selected_text, "explain_deep", custom_question=q.strip())
+
+    def ask_ai_about_selection(
+        self,
+        selected_text: str,
+        action_id: str = "explain_deep",
+        *,
+        custom_question: str = "",
+        animated: bool = True,
+    ) -> str:
+        """Open right-edge AnswerOverlay and explain the highlighted excerpt via AI API or Clipboard Prompt."""
+        cleaned = selected_text.strip()
+        if not cleaned:
+            return ""
+
+        self._last_selected_text = cleaned
+        self._last_selection_action_id = action_id
+
+        focus_id = self._current_focus_node_id()
+        topic_title = (
+            self._agg.nodes[focus_id].title
+            if self._agg is not None and focus_id and focus_id in self._agg.nodes
+            else (self._agg.title if self._agg is not None else "")
+        )
+        spec = get_selection_prompt_spec(action_id)
+        badge_label = (
+            f"✏️ Câu hỏi riêng: {custom_question.strip()}"
+            if custom_question.strip()
+            else spec["label"]
+        )
+        prompt_text = build_selection_prompt(
+            cleaned,
+            action_id=action_id,
+            topic_title=topic_title,
+            lecture_context=self._active_markdown,
+            custom_question=custom_question,
+        )
+
+        overlay = self._ensure_answer_overlay()
+        overlay.set_theme("dark" if self._is_dark() else "light")
+        overlay.slide_in(animated=animated)
+
+        cfg = AIProviderConfig(
+            provider=str(self._ctx.config.get("ai_provider", "none")),
+            api_key=str(self._ctx.config.get("ai_api_key", "")),
+            base_url=str(self._ctx.config.get("ai_base_url", "")),
+            model=str(self._ctx.config.get("ai_model", "")),
+        )
+        if not cfg.is_configured():
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(prompt_text)
+            overlay.show_offline_prompt(cleaned, badge_label, prompt_text)
+            self.status_lbl.setText(
+                "📋 Đã chép Prompt hỏi đoạn vừa chọn & mở Overlay bên phải."
+            )
+            return prompt_text
+
+        self._ctx.coordinator.release_task(self._selection_task_name)
+        stop_evt = self._ctx.coordinator.try_acquire_task(self._selection_task_name)
+        if stop_evt is None:
+            return prompt_text
+
+        overlay.show_context_and_loading(cleaned, badge_label, prompt_text)
+        self.status_lbl.setText(f"🤖 Đang hỏi Giáo sư AI: {badge_label}...")
+
+        def _task(_evt, _emit_prog):
+            return invoke_ai_provider(cfg, prompt_text)
+
+        worker = BackgroundWorker(_task, stop_event=stop_evt)
+        worker.signals.finished.connect(self._on_selection_ai_success)
+        worker.signals.error.connect(self._on_selection_ai_error)
+        QThreadPool.globalInstance().start(worker)
+        return prompt_text
+
+    def _on_selection_ai_success(self, response_text: str) -> None:
+        self._ctx.coordinator.release_task(self._selection_task_name)
+        if self._answer_overlay is not None:
+            self._answer_overlay.render_markdown(str(response_text))
+        self.status_lbl.setText("✨ Đã hiển thị giải thích AI ở Overlay cạnh phải.")
+
+    def _on_selection_ai_error(self, err_msg: str) -> None:
+        self._ctx.coordinator.release_task(self._selection_task_name)
+        if self._answer_overlay is not None:
+            self._answer_overlay.show_error(str(err_msg))
+        self.status_lbl.setText("⚠️ Không gọi được AI API cho đoạn đang chọn.")
+
+    def _on_overlay_follow_up(self, question: str) -> None:
+        if not self._last_selected_text:
+            return
+        self.ask_ai_about_selection(
+            self._last_selected_text,
+            action_id=self._last_selection_action_id,
+            custom_question=question,
+            animated=False,
+        )
+
+    def _on_overlay_paste_answer(self, pasted_md: str | None = None) -> None:
+        overlay = self._ensure_answer_overlay()
+        if isinstance(pasted_md, str) and pasted_md.strip():
+            overlay.render_markdown(pasted_md.strip())
+            return
+        dlg = _PasteProfessorLectureDialog(overlay)
+        dlg.setWindowTitle("Dán câu trả lời AI vào Overlay")
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            txt = dlg.editor.toPlainText().strip()
+            if txt:
+                overlay.render_markdown(txt)

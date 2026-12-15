@@ -16,14 +16,17 @@ from study_map_studio.export.professor_pdf_exporter import (
 )
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
+    SELECTION_AI_PROMPTS,
     build_offline_understanding_guide,
     build_professor_prompt,
+    build_selection_prompt,
     render_professor_html,
     serialize_mindmap_for_professor,
 )
 from study_map_studio.learning.structure_recall import render_feedback_html
 from study_map_studio.mindmap.models import NodeData
 from study_map_studio.ui.context import AppContext
+from study_map_studio.ui.widgets.answer_overlay import AnswerOverlay
 
 
 def _build_sample_mindmap(app_ctx: AppContext) -> str:
@@ -323,3 +326,52 @@ def test_katex_latex_rendering_arrows_formulas_and_currency(qapp, tmp_path: Path
     with fitz.open(str(katex_pdf)) as pdf_doc:
         assert pdf_doc.page_count == pages
         assert len(pdf_doc[0].get_images()) == 1
+
+
+def test_selection_prompts_and_answer_overlay(qtbot) -> None:
+    from PySide6.QtCore import QRect
+
+    assert len(SELECTION_AI_PROMPTS) >= 6
+    ids = [p["id"] for p in SELECTION_AI_PROMPTS]
+    assert "explain_deep" in ids and "meaning_role" in ids
+
+    prompt = build_selection_prompt(
+        "Áp suất khoang màng phổi luôn âm từ -4 đến -7 mmHg.",
+        action_id="meaning_role",
+        topic_title="Thông khí phổi",
+        lecture_context="## Thông khí phổi\nCần chênh lệch áp suất để khí vào phế nang.",
+        custom_question="Nếu tràn khí màng phổi thì mất cơ chế này ra sao?",
+    )
+    assert "Áp suất khoang màng phổi luôn âm" in prompt
+    assert "Thông khí phổi" in prompt
+    assert "tràn khí màng phổi" in prompt
+
+    overlay = AnswerOverlay(width=460, theme="light")
+    qtbot.addWidget(overlay)
+    avail = QRect(0, 0, 1440, 900)
+    hidden, shown = overlay.compute_rects(avail)
+    assert hidden.left() > avail.right()
+    assert shown.right() == avail.right()
+    assert shown.width() == 460
+    assert shown.height() == 900
+
+    overlay.slide_in(animated=False, avail=avail)
+    assert overlay.isVisible() is True
+
+    captured_widths: list[int] = []
+    overlay.width_changed.connect(captured_widths.append)
+    overlay.apply_resized_width(540, avail)
+    overlay.commit_resized_width()
+    assert overlay.overlay_width() == 540
+    assert captured_widths == [540]
+
+    overlay.render_markdown("## Ý nghĩa\nGiúp phổi **giãn nở** theo lồng ngực ($P_1 \\rightarrow P_2$).")
+    assert "giãn nở" in overlay.to_plain_text()
+    assert "→" in overlay.to_plain_text()
+
+    overlay.set_theme("dark")
+    assert "#181b24" in overlay.viewer.toHtml().lower()
+
+    overlay.slide_out(animated=False)
+    assert overlay.isVisible() is False
+    overlay.dispose()

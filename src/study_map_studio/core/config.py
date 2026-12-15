@@ -21,6 +21,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "window_x": None,
     "window_y": None,
     "window_maximized": False,
+    "answer_overlay_width": 480,
     "active_workspace_id": None,
     "last_opened_mindmap_id": None,
     "language": "vi",
