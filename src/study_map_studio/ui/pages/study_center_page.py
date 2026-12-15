@@ -30,6 +30,7 @@ from study_map_studio.mindmap.scene import MindmapScene
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.ui.widgets.page_header import PageHeaderBar
+from study_map_studio.ui.widgets.professor_explainer_widget import ProfessorExplainerWidget
 from study_map_studio.ui.widgets.scope_filter_bar import ScopeFilterBar
 from study_map_studio.ui.widgets.structure_recall_widget import StructureRecallWidget
 
@@ -248,6 +249,17 @@ class StudyCenterPage(QWidget):
         r_grid2.addWidget(b_rev)
         rc_lay.addLayout(r_grid2)
 
+        self.ask_professor_btn = AdaptivePushButton(
+            "🎓 Nhờ Giáo sư giải thích sâu\n(Hiểu bản chất, không học vẹt)"
+        )
+        self.ask_professor_btn.setObjectName("primaryBtn")
+        self.ask_professor_btn.setToolTip(
+            "Mở Phòng Giảng Giáo sư AI cho Mindmap/nhánh đang chọn để hiểu bản chất, "
+            "cơ chế nhân quả và cách tự suy luận làm bài."
+        )
+        self.ask_professor_btn.clicked.connect(self._open_professor_for_selected)
+        rc_lay.addWidget(self.ask_professor_btn)
+
         rc_lay.addStretch(1)
         split.addWidget(recall_card)
         split.setSizes([680, 320])
@@ -263,7 +275,21 @@ class StudyCenterPage(QWidget):
         self.recall_practice.state_changed.connect(self._schedule_save_state)
         self.tabs.addTab(self.recall_practice, "2. Luyện Dựng Nhánh && Điền Ý")
 
-        # --- Tab 3: Notes & Bookmarks ---
+        # --- Tab 3: AI Professor Deep-Understanding Studio ---
+        self.professor_explainer = ProfessorExplainerWidget(self._ctx, self)
+        self.professor_explainer.prev_requested.connect(lambda: self._step_mindmap(-1))
+        self.professor_explainer.next_requested.connect(lambda: self._step_mindmap(1))
+        self.professor_explainer.toggle_filter_requested.connect(
+            lambda: self._on_toggle_filter_clicked(not self.filter_bar.isVisible())
+        )
+        self.professor_explainer.toggle_expand_requested.connect(
+            lambda: self.set_study_area_expanded(not self._area_expanded)
+        )
+        self.professor_explainer.toggle_star_requested.connect(self._toggle_current_star)
+        self.professor_explainer.state_changed.connect(self._schedule_save_state)
+        self.tabs.addTab(self.professor_explainer, "3. 🎓 Chuyên gia giải thích")
+
+        # --- Tab 4: Notes & Bookmarks ---
         nb_tab = QWidget()
         nb_lay = QVBoxLayout(nb_tab)
         nb_lay.setContentsMargins(12, 12, 12, 12)
@@ -303,7 +329,7 @@ class StudyCenterPage(QWidget):
         self.nb_list = QListWidget()
         self.nb_list.itemDoubleClicked.connect(self._open_nb_item)
         nb_lay.addWidget(self.nb_list, 1)
-        self.tabs.addTab(nb_tab, "3. Ghi chú && Đánh dấu")
+        self.tabs.addTab(nb_tab, "4. Ghi chú && Đánh dấu")
 
         self.scene.set_callbacks(
             {
@@ -387,6 +413,7 @@ class StudyCenterPage(QWidget):
             "area_expanded": bool(self._area_expanded),
             "nb_bm_only": bool(self.nb_bm_only.isChecked()),
             "recall_prefs": self.recall_practice.export_practice_prefs(),
+            "professor_prefs": self.professor_explainer.export_prefs(),
         }
 
         active_mid = self._current_loaded_mindmap_id or self.controller.mindmap_id
@@ -447,6 +474,7 @@ class StudyCenterPage(QWidget):
                     self.mode_combo.blockSignals(False)
 
             self.recall_practice.restore_practice_prefs(ws_state.get("recall_prefs") or {})
+            self.professor_explainer.restore_prefs(ws_state.get("professor_prefs") or {})
 
             self._apply_filters(preferred_mindmap_id=ws_state.get("selected_mindmap_id"))
 
@@ -506,6 +534,7 @@ class StudyCenterPage(QWidget):
                 self.branch_combo.blockSignals(False)
             self.controller.clear_document()
             self.recall_practice.clear_mindmap()
+            self.professor_explainer.load_mindmap(None)
             self.rate_status_lbl.setText("Chưa đánh giá")
             self.cur_node_lbl.setText("Không có Mindmap nào khớp bộ lọc đang chọn.")
             self.cur_detail_lbl.setText(
@@ -549,6 +578,15 @@ class StudyCenterPage(QWidget):
             self.star_mm_btn.setText("★" if is_fav else "☆")
         finally:
             self.star_mm_btn.blockSignals(False)
+        pos_txt = f"Câu {idx + 1}/{len(self._filtered_items)}" if has_valid and idx >= 0 else ""
+        self.professor_explainer.set_mindmap_context(
+            cur_item.title if cur_item is not None else "Chưa chọn Mindmap",
+            is_starred=is_fav,
+            pos_text=pos_txt,
+            total_count=len(self._filtered_items),
+            can_prev=has_valid and idx > 0,
+            can_next=has_valid and idx < self.mm_combo.count() - 1,
+        )
 
     def _step_mindmap(self, delta: int) -> None:
         if not self._filtered_items:
@@ -604,6 +642,8 @@ class StudyCenterPage(QWidget):
 
         self._sync_filter_button_badge()
         self.recall_practice.set_expanded_mode(self._area_expanded)
+        self.professor_explainer.set_expanded_mode(self._area_expanded)
+        self.professor_explainer.set_filter_panel_visible(filter_checked)
         if self.controller.mindmap_id:
             QTimer.singleShot(25, self.canvas.fit_to_screen)
         self._schedule_save_state()
@@ -624,6 +664,7 @@ class StudyCenterPage(QWidget):
             btn.setChecked(bool(checked))
             btn.blockSignals(False)
         self._sync_filter_button_badge()
+        self.professor_explainer.set_filter_panel_visible(bool(checked))
         self._schedule_save_state()
 
     def _on_toggle_recall_clicked(self, checked: bool) -> None:
@@ -652,6 +693,7 @@ class StudyCenterPage(QWidget):
 
     def refresh_theme(self) -> None:
         self.recall_practice.refresh_theme()
+        self.professor_explainer.refresh_theme()
 
     def cleanup(self) -> None:
         self._save_state_timer.stop()
@@ -668,6 +710,7 @@ class StudyCenterPage(QWidget):
             self._session_id = None
         self.flush_study_state(persist=True)
         self.recall_practice.cleanup()
+        self.professor_explainer.cleanup()
 
     def _restore_mindmap_specific_state(self, mindmap_id: str) -> None:
         raw_state = self._ctx.config.get("study_center_state", {})
@@ -751,8 +794,17 @@ class StudyCenterPage(QWidget):
         finally:
             self.branch_combo.blockSignals(False)
 
-        self._sync_nav_and_star_buttons()
         self.recall_practice.set_mindmap(agg)
+        idx = self.mm_combo.currentIndex()
+        cur_item = next((it for it in self._filtered_items if it.id == agg.mindmap_id), None)
+        pos_txt = f"Câu {idx + 1}/{len(self._filtered_items)}" if idx >= 0 and self._filtered_items else ""
+        self.professor_explainer.load_mindmap(
+            agg,
+            is_starred=bool(cur_item.is_favorite) if cur_item else False,
+            pos_text=pos_txt,
+            total_count=len(self._filtered_items),
+        )
+        self._sync_nav_and_star_buttons()
         self._apply_study_mode(user_triggered=False)
         self._restore_mindmap_specific_state(agg.mindmap_id)
         self._schedule_save_state()
@@ -868,6 +920,18 @@ class StudyCenterPage(QWidget):
         self._on_selection_changed(nid)
         self._rebuild_scene()
         self._ctx.event_bus.questions_changed.emit("")
+
+    def _open_professor_for_selected(self) -> None:
+        if not self.controller.mindmap_id:
+            QMessageBox.information(
+                self,
+                "Chưa chọn Mindmap",
+                "Hãy chọn một Mindmap ở phía trên trước khi mở Giáo sư AI giải thích.",
+            )
+            return
+        sel_id = self.controller.view_state.selected_node_id or self.controller.root_id
+        self.professor_explainer.select_focus_node(sel_id)
+        self.tabs.setCurrentIndex(2)
 
     def _toggle_session(self) -> None:
         if self._session_id is None:

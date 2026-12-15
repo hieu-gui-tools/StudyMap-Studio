@@ -457,6 +457,34 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
     assert "#132A24" in dark_c2_ss
     win.apply_theme("light", persist=False)
 
+    # Tab 1 ask_professor_btn jumps to Tab 3 (AI Professor studio) & persists lectures cleanly
+    win.switchTo(win.study_center_page)
+    win.study_center_page.tabs.setCurrentIndex(0)
+    win.study_center_page.ask_professor_btn.click()
+    assert win.study_center_page.tabs.currentIndex() == 2
+
+    prof = win.study_center_page.professor_explainer
+    p_idx = prof.mode_combo.findData("deduce_without_rote")
+    prof.mode_combo.setCurrentIndex(p_idx)
+    prompt_txt = prof.copy_professor_prompt()
+    assert "GIÁO SƯ ĐẠI HỌC" in prompt_txt
+    prof.save_lecture_markdown("# Hiểu sâu\n\n- **Nguyên lý:** Nhớ bản chất để tự suy luận.", source="pasted")
+    assert prof.saved_list.count() >= 1
+    assert app_ctx.mindmap_service.load_mindmap(win.study_center_page.controller.mindmap_id).ai_explanations
+
+    win.apply_theme("dark", persist=False)
+    assert "#181b24" in prof.reader_view.toHtml().lower()
+    win.apply_theme("light", persist=False)
+    assert "#ffffff" in prof.reader_view.toHtml().lower()
+
+    # Expand and filter toggle work smoothly from Tab 3 too
+    prof.expand_btn.click()
+    qtbot.wait(20)
+    assert win.study_center_page.header.isVisible() is False
+    prof.expand_btn.click()
+    qtbot.wait(20)
+    assert win.study_center_page.header.isVisible() is True
+
     # Settings Page: Global Mindmap Theme applies across all cards
     win.switchTo(win.settings_page)
     g_idx = win.settings_page.default_mm_theme_combo.findData("medical_teal")

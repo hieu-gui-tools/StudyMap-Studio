@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import func, select
 
@@ -87,6 +88,7 @@ class MindmapAggregate:
     sources: list[SourceRefData]
     child_counts: dict[str, int]
     word_bank: list[str] = field(default_factory=list)
+    ai_explanations: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -373,14 +375,22 @@ class MindmapService:
             nodes: dict[str, NodeData] = {}
             root_id = mm.root_node_id or ""
             word_bank: list[str] = []
+            ai_explanations: dict[str, dict[str, Any]] = {}
             for n in db_nodes:
                 if n.parent_id is None and not root_id:
                     root_id = n.id
                 if n.id == root_id or n.parent_id is None:
                     try:
                         meta = json.loads(n.metadata_json or "{}")
-                        if isinstance(meta, dict) and isinstance(meta.get("word_bank"), list):
-                            word_bank = _clean_word_bank([str(x) for x in meta["word_bank"]])
+                        if isinstance(meta, dict):
+                            if isinstance(meta.get("word_bank"), list):
+                                word_bank = _clean_word_bank([str(x) for x in meta["word_bank"]])
+                            if isinstance(meta.get("ai_explanations"), dict):
+                                ai_explanations = {
+                                    str(k): dict(v)
+                                    for k, v in meta["ai_explanations"].items()
+                                    if isinstance(v, dict)
+                                }
                     except Exception:
                         pass
                 try:
@@ -462,6 +472,7 @@ class MindmapService:
                 sources=sources,
                 child_counts=child_counts,
                 word_bank=word_bank,
+                ai_explanations=ai_explanations,
             )
 
     def save_mindmap_state(
@@ -848,29 +859,90 @@ class MindmapService:
             root=build_node(agg.root_node_id),
         )
 
+    def _load_root_metadata(
+        self, session, mindmap_id: str, error_msg: str
+    ) -> tuple[Mindmap, MindmapNode | None, dict[str, Any]]:
+        mm = self._repo.get_mindmap(session, mindmap_id)
+        if mm is None:
+            raise NotFoundError(error_msg)
+        root_node = session.get(MindmapNode, mm.root_node_id) if mm.root_node_id else None
+        if root_node is None:
+            db_nodes = self._repo.list_nodes(session, mindmap_id)
+            root_node = next((n for n in db_nodes if n.parent_id is None), None)
+        meta: dict[str, Any] = {}
+        if root_node is not None:
+            try:
+                parsed = json.loads(root_node.metadata_json or "{}")
+                if isinstance(parsed, dict):
+                    meta = parsed
+            except Exception:
+                meta = {}
+        return mm, root_node, meta
+
     def save_mindmap_word_bank(self, mindmap_id: str, terms: list[str]) -> list[str]:
         """Persist custom/AI Cloze Word Bank terms on the Mindmap root node's metadata_json."""
         cleaned = _clean_word_bank(terms)
         with self._db.session_scope() as session:
-            mm = self._repo.get_mindmap(session, mindmap_id)
-            if mm is None:
-                raise NotFoundError("Không tìm thấy Mindmap để lưu Ngân hàng từ.")
-            root_node = session.get(MindmapNode, mm.root_node_id) if mm.root_node_id else None
-            if root_node is None:
-                db_nodes = self._repo.list_nodes(session, mindmap_id)
-                root_node = next((n for n in db_nodes if n.parent_id is None), None)
+            mm, root_node, meta = self._load_root_metadata(
+                session, mindmap_id, "Không tìm thấy Mindmap để lưu Ngân hàng từ."
+            )
             if root_node is not None:
-                try:
-                    meta = json.loads(root_node.metadata_json or "{}")
-                    if not isinstance(meta, dict):
-                        meta = {}
-                except Exception:
-                    meta = {}
                 meta["word_bank"] = cleaned
                 root_node.metadata_json = json.dumps(meta, ensure_ascii=False)
                 mm.updated_at = utc_now()
                 session.flush()
         return cleaned
+
+    def save_mindmap_explanation(
+        self,
+        mindmap_id: str,
+        key: str,
+        mode: str,
+        focus_node_id: str,
+        focus_title: str,
+        content_md: str,
+        source: str = "ai",
+    ) -> dict[str, dict[str, Any]]:
+        """Persist a Professor/Expert deep explanation on the Mindmap root node's metadata_json."""
+        cleaned_key = key.strip() or f"{mode}:{focus_node_id or 'all'}"
+        with self._db.session_scope() as session:
+            mm, root_node, meta = self._load_root_metadata(
+                session, mindmap_id, "Không tìm thấy Mindmap để lưu bài giảng Giáo sư."
+            )
+            explanations = meta.get("ai_explanations")
+            if not isinstance(explanations, dict):
+                explanations = {}
+            explanations[cleaned_key] = {
+                "mode": mode,
+                "focus_node_id": focus_node_id,
+                "focus_title": focus_title,
+                "content_md": content_md,
+                "source": source,
+                "updated_at": utc_now().astimezone().strftime("%d/%m/%Y %H:%M:%S"),
+            }
+            if root_node is not None:
+                meta["ai_explanations"] = explanations
+                root_node.metadata_json = json.dumps(meta, ensure_ascii=False)
+                mm.updated_at = utc_now()
+                session.flush()
+            return {str(k): dict(v) for k, v in explanations.items() if isinstance(v, dict)}
+
+    def delete_mindmap_explanation(self, mindmap_id: str, key: str) -> dict[str, dict[str, Any]]:
+        """Delete a saved Professor/Expert explanation from the Mindmap root node's metadata_json."""
+        with self._db.session_scope() as session:
+            mm, root_node, meta = self._load_root_metadata(
+                session, mindmap_id, "Không tìm thấy Mindmap để xóa bài giảng."
+            )
+            explanations = meta.get("ai_explanations")
+            if not isinstance(explanations, dict):
+                explanations = {}
+            explanations.pop(key, None)
+            if root_node is not None:
+                meta["ai_explanations"] = explanations
+                root_node.metadata_json = json.dumps(meta, ensure_ascii=False)
+                mm.updated_at = utc_now()
+                session.flush()
+            return {str(k): dict(v) for k, v in explanations.items() if isinstance(v, dict)}
 
     def create_version_snapshot(self, mindmap_id: str, label: str = "") -> MindmapVersionItem:
         doc = self.export_schema_document(mindmap_id)
