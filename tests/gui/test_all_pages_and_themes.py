@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLabel, QLineEdit, QWidget
 
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.dialogs.ai_studio_dialog import AIStudioDialog
 from study_map_studio.ui.dialogs.export_studio_dialog import ExportStudioDialog
+from study_map_studio.ui.widgets.structure_recall_widget import FlowLayout
 from study_map_studio.ui.windows.main_window import StudyMapMainWindow
 
 
@@ -387,3 +388,29 @@ def test_all_11_pages_light_dark_and_phase2_to_5_interactions(
 
     win.cleanup()
     win.close()
+
+
+def test_flow_layout_centers_leading_label_before_input(qtbot) -> None:
+    host = QWidget()
+    host.resize(520, 120)
+    flow = FlowLayout(host, margin=0, h_spacing=5, v_spacing=6)
+
+    leading_lbl = QLabel("1. Quá trình")
+    leading_lbl.setFixedHeight(18)
+    blank_edit = QLineEdit()
+    blank_edit.setFixedHeight(32)
+    blank_edit.setMinimumWidth(140)
+    trailing_lbl = QLabel("trao đổi")
+    trailing_lbl.setFixedHeight(18)
+
+    flow.addWidget(leading_lbl)
+    flow.addWidget(blank_edit)
+    flow.addWidget(trailing_lbl)
+
+    qtbot.addWidget(host)
+    host.show()
+    qtbot.wait(20)
+
+    assert abs(leading_lbl.geometry().center().y() - blank_edit.geometry().center().y()) <= 1
+    assert abs(trailing_lbl.geometry().center().y() - blank_edit.geometry().center().y()) <= 1
+    host.close()

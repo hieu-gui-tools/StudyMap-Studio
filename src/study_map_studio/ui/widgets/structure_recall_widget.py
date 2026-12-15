@@ -136,31 +136,41 @@ class FlowLayout(QLayout):
         effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x = effective.x()
         y = effective.y()
-        line_height = 0
         max_right = effective.right()
+
+        rows: list[list[tuple[QLayoutItem, int, QSize]]] = []
+        current_row: list[tuple[QLayoutItem, int, QSize]] = []
+        row_height = 0
 
         for item in self._items:
             hint = item.sizeHint()
-            next_x = x + hint.width() + self._h_space
-            if line_height > 0 and x + hint.width() > max_right + 1:
+            if current_row and x + hint.width() > max_right + 1:
+                rows.append(current_row)
+                current_row = []
                 x = effective.x()
-                y += line_height + self._v_space
-                next_x = x + hint.width() + self._h_space
-                line_height = 0
+                y += row_height + self._v_space
+                row_height = 0
 
-            if not test_only:
-                # Vertically center shorter labels beside slightly taller QLineEdit boxes
-                item_h = hint.height()
-                if item_h < line_height:
-                    y_off = y + (line_height - item_h) // 2
-                else:
-                    y_off = y
-                item.setGeometry(QRect(QPoint(x, y_off), hint))
+            current_row.append((item, x, hint))
+            x += hint.width() + self._h_space
+            row_height = max(row_height, hint.height())
 
-            x = next_x
-            line_height = max(line_height, hint.height())
+        if current_row:
+            rows.append(current_row)
 
-        return (y + line_height - rect.y()) + m.bottom()
+        if not test_only:
+            cur_y = effective.y()
+            for row in rows:
+                max_h = max((hint.height() for _, _, hint in row), default=0)
+                for item, item_x, hint in row:
+                    # Center shorter labels against the tallest widget on the same row
+                    y_off = cur_y + (max_h - hint.height()) // 2
+                    item.setGeometry(QRect(QPoint(item_x, y_off), hint))
+                cur_y += max_h + self._v_space
+
+        if not rows:
+            return m.top() + m.bottom()
+        return (y + row_height - rect.y()) + m.bottom()
 
 
 class _PasteAIResponseDialog(QDialog):
@@ -1347,6 +1357,9 @@ class StructureRecallWidget(QWidget):
                             piece = " ".join(words_seg[pos : pos + 3])
                             lbl_seg = QLabel(piece)
                             lbl_seg.setStyleSheet("font-weight: 600;")
+                            lbl_seg.setAlignment(
+                                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+                            )
                             flow_lay.addWidget(lbl_seg)
                     else:
                         b_idx = seg.blank_index
