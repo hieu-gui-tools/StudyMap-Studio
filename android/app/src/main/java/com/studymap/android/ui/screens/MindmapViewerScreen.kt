@@ -32,7 +32,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -40,12 +42,10 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,7 +55,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -123,6 +122,8 @@ fun MindmapViewerScreen(
 
     var showSearchBar by remember { mutableStateOf(false) }
     var showThemeMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var isFocusMode by remember { mutableStateOf(false) }
     var inspectorNode by remember { mutableStateOf<MindmapNode?>(null) }
 
     var zoom by remember { mutableFloatStateOf(0.95f) }
@@ -156,51 +157,106 @@ fun MindmapViewerScreen(
         fitToScreen()
     }
 
-    LaunchedEffect(state.hideRevealMode) {
-        if (state.hideRevealMode) {
+    LaunchedEffect(state.hideRevealMode, isFocusMode) {
+        if (state.hideRevealMode || isFocusMode) {
             fitToScreen()
         }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
-                    }
-                },
-                title = {
-                    Text(
-                        lesson.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                },
-                actions = {
-                    IconButton(onClick = onToggleFavorite) {
-                        Icon(
-                            if (lesson.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "Đánh dấu câu khó",
-                            tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (state.activeLessonTab == ActiveLessonTab.MINDMAP) {
-                        IconButton(onClick = { showSearchBar = !showSearchBar }) {
-                            Icon(Icons.Default.Search, contentDescription = "Tìm node")
-                        }
-                        IconButton(onClick = onToggleHideReveal) {
+            if (!isFocusMode) {
+                Surface(
+                    tonalElevation = 2.dp,
+                    shadowElevation = 2.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                             Icon(
-                                if (state.hideRevealMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Chế độ Ẩn/Lộ ý",
-                                tint = if (state.hideRevealMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Quay lại",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Text(
+                            lesson.title,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                if (lesson.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = "Đánh dấu câu khó",
+                                tint = if (lesson.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (state.activeLessonTab == ActiveLessonTab.MINDMAP) {
+                            IconButton(
+                                onClick = { showSearchBar = !showSearchBar },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = "Tìm node",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = onToggleHideReveal, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    if (state.hideRevealMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Chế độ Ẩn/Lộ ý",
+                                    tint = if (state.hideRevealMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { isFocusMode = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Default.Fullscreen,
+                                contentDescription = "Toàn màn hình",
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                         Box {
-                            IconButton(onClick = { showThemeMenu = true }) {
-                                Icon(Icons.Default.Palette, contentDescription = "Theme Mindmap toàn cục")
+                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "Tùy chọn thêm",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                if (state.activeLessonTab == ActiveLessonTab.MINDMAP) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Default.Palette, null, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Theme Mindmap toàn cục") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showThemeMenu = true
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Share, null, modifier = Modifier.size(18.dp)) },
+                                    text = { Text("Chia sẻ JSON") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onShareJson()
+                                    },
+                                )
                             }
                             DropdownMenu(expanded = showThemeMenu, onDismissRequest = { showThemeMenu = false }) {
                                 MindmapThemes.all.forEach { th ->
@@ -221,14 +277,11 @@ fun MindmapViewerScreen(
                             }
                         }
                     }
-                    IconButton(onClick = onShareJson) {
-                        Icon(Icons.Default.Share, contentDescription = "Chia sẻ JSON")
-                    }
-                },
-            )
+                }
+            }
         },
         bottomBar = {
-            if (state.activePlaylistSize > 1) {
+            if (!isFocusMode && state.activePlaylistSize > 1) {
                 Surface(
                     tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
@@ -237,29 +290,31 @@ fun MindmapViewerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .height(38.dp)
+                            .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         TextButton(
                             enabled = state.hasPreviousLesson,
                             onClick = { onNavigateLesson(-1) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
-                            Text("Câu trước")
+                            Text("Trước", fontSize = 12.sp)
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                         ) {
                             Text(
-                                "Câu ${state.activePlaylistIndex + 1} / ${state.activePlaylistSize}",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                style = MaterialTheme.typography.labelLarge,
+                                "Câu ${state.activePlaylistIndex + 1}/${state.activePlaylistSize}",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
@@ -267,12 +322,16 @@ fun MindmapViewerScreen(
                         TextButton(
                             enabled = state.hasNextLesson,
                             onClick = { onNavigateLesson(1) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Text(if (state.isLastLessonInPlaylist) "Về câu 1" else "Câu tiếp")
+                            Text(
+                                if (state.isLastLessonInPlaylist) "Về 1" else "Tiếp",
+                                fontSize = 12.sp,
+                            )
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -285,85 +344,94 @@ fun MindmapViewerScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Mode Switcher Bar: Mindmap Canvas | Cloze Fill Practice | Optional Display-Only Professor Explanation
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilterChip(
-                    selected = state.activeLessonTab == ActiveLessonTab.MINDMAP,
-                    onClick = { onSelectTab(ActiveLessonTab.MINDMAP) },
-                    label = { Text("🗺️ Sơ đồ", fontWeight = FontWeight.SemiBold) },
-                )
-                FilterChip(
-                    selected = state.activeLessonTab == ActiveLessonTab.CLOZE_FILL,
-                    onClick = { onSelectTab(ActiveLessonTab.CLOZE_FILL) },
-                    label = { Text("✍️ Điền ý", fontWeight = FontWeight.SemiBold) },
-                )
-                if (lesson.document.explanations.isNotEmpty()) {
-                    FilterChip(
-                        selected = state.activeLessonTab == ActiveLessonTab.PROFESSOR,
-                        onClick = { onSelectTab(ActiveLessonTab.PROFESSOR) },
-                        label = { Text("🎓 Giải thích", fontWeight = FontWeight.SemiBold) },
-                    )
-                }
-            }
+            if (!isFocusMode) {
+                // Unified ultra-compact pill bar: Mode Switcher + Mindmap Level Controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LevelChip(
+                        "Sơ đồ",
+                        highlighted = state.activeLessonTab == ActiveLessonTab.MINDMAP,
+                    ) { onSelectTab(ActiveLessonTab.MINDMAP) }
+                    LevelChip(
+                        "Điền ý",
+                        highlighted = state.activeLessonTab == ActiveLessonTab.CLOZE_FILL,
+                    ) { onSelectTab(ActiveLessonTab.CLOZE_FILL) }
+                    if (lesson.document.explanations.isNotEmpty()) {
+                        LevelChip(
+                            "🎓 Giải thích",
+                            highlighted = state.activeLessonTab == ActiveLessonTab.PROFESSOR,
+                        ) { onSelectTab(ActiveLessonTab.PROFESSOR) }
+                    }
 
-            if (state.activeLessonTab == ActiveLessonTab.CLOZE_FILL) {
-                ClozePracticeContent(
-                    lesson = lesson,
-                    isDarkMode = state.isDarkMode,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
-            } else if (state.activeLessonTab == ActiveLessonTab.PROFESSOR && lesson.document.explanations.isNotEmpty()) {
-                ProfessorExplanationContent(
-                    explanations = lesson.document.explanations,
-                    isDarkMode = state.isDarkMode,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
-            } else {
-                // Progressive Level Controls
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LevelChip("Thu gọn") { onCollapseAll() }
-                LevelChip("Cấp 1") { onExpandLevel(1) }
-                LevelChip("Cấp 2") { onExpandLevel(2) }
-                LevelChip("Cấp 3") { onExpandLevel(3) }
-                LevelChip("Mở tất cả") { onExpandAll() }
-                LevelChip("Tầng tiếp +", highlighted = true) { onExpandNextLevel() }
-                LevelChip("Vừa màn hình") { fitToScreen() }
-                LevelChip("Về gốc") { centerOnNode(lesson.document.root.id) }
-                if (state.hideRevealMode) {
-                    LevelChip("Lộ tất cả", highlighted = true) { onRevealAll() }
-                }
-                state.selectedNodeId?.let { selId ->
-                    lesson.document.root.findNode(selId)?.let { selNode ->
-                        AssistChip(
-                            onClick = { inspectorNode = selNode },
-                            leadingIcon = { Icon(Icons.Default.Info, null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Chi tiết") },
+                    if (state.activeLessonTab == ActiveLessonTab.MINDMAP) {
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
                         )
+                        LevelChip("Thu gọn") { onCollapseAll() }
+                        LevelChip("C1") { onExpandLevel(1) }
+                        LevelChip("C2") { onExpandLevel(2) }
+                        LevelChip("C3") { onExpandLevel(3) }
+                        LevelChip("Mở hết") { onExpandAll() }
+                        LevelChip("Tầng +", highlighted = true) { onExpandNextLevel() }
+                        LevelChip("Vừa") { fitToScreen() }
+                        LevelChip("Gốc") { centerOnNode(lesson.document.root.id) }
+                        if (state.hideRevealMode) {
+                            LevelChip("Lộ hết", highlighted = true) { onRevealAll() }
+                        }
+                        state.selectedNodeId?.let { selId ->
+                            lesson.document.root.findNode(selId)?.let { selNode ->
+                                LevelChip("Chi tiết") { inspectorNode = selNode }
+                            }
+                        }
                     }
                 }
             }
 
-            if (showSearchBar) {
+            if (state.activeLessonTab == ActiveLessonTab.CLOZE_FILL) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    ClozePracticeContent(
+                        lesson = lesson,
+                        isDarkMode = state.isDarkMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isFocusMode) {
+                        FocusExitOverlayButton(
+                            onClick = { isFocusMode = false },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp),
+                        )
+                    }
+                }
+            } else if (state.activeLessonTab == ActiveLessonTab.PROFESSOR && lesson.document.explanations.isNotEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    ProfessorExplanationContent(
+                        explanations = lesson.document.explanations,
+                        isDarkMode = state.isDarkMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isFocusMode) {
+                        FocusExitOverlayButton(
+                            onClick = { isFocusMode = false },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp),
+                        )
+                    }
+                }
+            } else {
+            if (showSearchBar && !isFocusMode) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -522,6 +590,15 @@ fun MindmapViewerScreen(
                         )
                     }
                 }
+
+                if (isFocusMode) {
+                    FocusExitOverlayButton(
+                        onClick = { isFocusMode = false },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    )
+                }
             }
             }
         }
@@ -545,16 +622,71 @@ fun MindmapViewerScreen(
 }
 
 @Composable
+private fun FocusExitOverlayButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                Icons.Default.FullscreenExit,
+                contentDescription = "Hiện thanh công cụ",
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "Hiện thanh",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
 private fun LevelChip(
     label: String,
     highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
-    FilterChip(
-        selected = highlighted,
-        onClick = onClick,
-        label = { Text(label, fontSize = 12.sp) },
-    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable

@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -173,31 +172,31 @@ fun ClozePracticeContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Depth & Style Filter Strip
+        // Compact Depth & Style Filter Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val depthOptions = listOf(1 to "Cấp 1", 2 to "Cấp 2", 3 to "Cấp 3", null to "Tất cả")
+            val depthOptions = listOf(1 to "C1", 2 to "C2", 3 to "C3", null to "Tất cả")
             depthOptions.forEach { (dVal, label) ->
-                FilterChip(
+                ClozeCompactPill(
+                    label = label,
                     selected = maxDepth == dVal,
                     onClick = { maxDepth = dVal },
-                    label = { Text(label, maxLines = 1) },
                 )
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             ClozeStyle.entries.forEach { st ->
-                FilterChip(
+                ClozeCompactPill(
+                    label = st.labelVi,
                     selected = style == st,
                     onClick = { style = st },
-                    label = { Text(st.labelVi, maxLines = 1) },
                 )
             }
         }
@@ -601,5 +600,40 @@ private fun ClozeBranchCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ClozeCompactPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            maxLines = 1,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+        )
     }
 }
