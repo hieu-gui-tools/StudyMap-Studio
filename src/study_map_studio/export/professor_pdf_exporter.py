@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from pathlib import Path
 
 import fitz
@@ -15,14 +16,57 @@ from study_map_studio.learning.professor_explainer import render_professor_html
 _A4_WIDTH_PT = 595.28
 _A4_HEIGHT_PT = 841.89
 
+MODE_FILE_SUFFIXES: dict[str, str] = {
+    "deep_mechanism": "BanChat_CoChe",
+    "deduce_without_rote": "TuSuyLuan",
+    "feynman_analogy": "AnDu_Feynman",
+    "cause_effect_clinical": "ChuoiNhanQua",
+    "compare_traps": "SoSanh_BayThi",
+    "socratic_coach": "HoiNguoc_Socratic",
+}
 
-def sanitize_pdf_filename(text: str, *, default: str = "GiaoSuAI_BaiGiang") -> str:
-    """Return a clean Windows-safe file stem without extension."""
+
+def sanitize_pdf_filename(
+    text: str,
+    *,
+    default: str = "GiaoSuAI_BaiGiang",
+    max_len: int = 48,
+) -> str:
+    """Return a clean Windows-safe file stem truncated at word boundary without extension."""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(text or ""))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
     if not cleaned:
         return default
-    return cleaned[:80].rstrip(" .") or default
+    cap = max(8, int(max_len))
+    if len(cleaned) <= cap:
+        return cleaned
+    cut = cleaned[:cap]
+    if " " in cut:
+        last_space = cut.rfind(" ")
+        if last_space >= cap // 2:
+            cut = cut[:last_space]
+    return cut.strip(" ._-") or cleaned[:cap].strip(" ._-") or default
+
+
+def build_professor_pdf_filename(
+    title: str,
+    mode_id: str,
+    *,
+    max_stem_len: int = 64,
+) -> str:
+    """Build `<Prefix>_<ShortTitle>_<MethodSuffix>.pdf` capped safely to avoid path length errors."""
+    prefix = "GiaoSuAI"
+    suffix = MODE_FILE_SUFFIXES.get(mode_id) or sanitize_pdf_filename(
+        mode_id,
+        default="BaiGiang",
+        max_len=18,
+    )
+    title_budget = max(12, int(max_stem_len) - len(prefix) - len(suffix) - 2)
+    safe_title = sanitize_pdf_filename(title, default="BaiGiang", max_len=title_budget)
+    stem = f"{prefix}_{safe_title}_{suffix}"
+    if len(stem) > max_stem_len:
+        stem = stem[:max_stem_len].rstrip(" ._")
+    return f"{stem}.pdf"
 
 
 def render_lecture_page_images(
@@ -167,7 +211,7 @@ def export_professor_lecture_pdf(
         dpi=dpi,
     )
 
-    tmp_path = dest.with_name(f"{dest.stem}.tmp.{os.getpid()}.pdf")
+    tmp_path = dest.with_name(f".tmp_{os.getpid()}_{uuid.uuid4().hex[:6]}.pdf")
     pdf = fitz.open()
     try:
         for img in images:

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import fitz
 
 from study_map_studio.export.professor_pdf_exporter import (
+    MODE_FILE_SUFFIXES,
+    build_professor_pdf_filename,
     export_professor_lecture_pdf,
     render_lecture_page_images,
     sanitize_pdf_filename,
@@ -152,6 +156,31 @@ def _count_non_bg_pixels(img, bg_hex: str) -> int:
             if img.pixel(x, y) != bg_rgb:
                 hits += 1
     return hits
+
+
+def test_professor_pdf_filename_includes_method_and_caps_length() -> None:
+    assert set(MODE_FILE_SUFFIXES) == set(PROFESSOR_MODES)
+    assert len(set(MODE_FILE_SUFFIXES.values())) == len(PROFESSOR_MODES)
+
+    short_name = build_professor_pdf_filename("Câu 01: Thông khí phổi?", "deep_mechanism")
+    assert short_name == "GiaoSuAI_Câu 01 Thông khí phổi_BanChat_CoChe.pdf"
+
+    names_across_modes = {
+        build_professor_pdf_filename("Thông khí phổi", m) for m in PROFESSOR_MODES
+    }
+    assert len(names_across_modes) == len(PROFESSOR_MODES)
+
+    very_long_title = (
+        "Câu 15: Trình bày thật chi tiết cơ chế điều hòa hô hấp theo phân áp O2 CO2 pH máu "
+        "tại trung tâm hô hấp hành não và cầu não cùng các thụ thể hóa học ngoại biên và trung ương "
+        "trong mọi tình huống lâm sàng phức tạp nhất"
+    )
+    for m, suffix in MODE_FILE_SUFFIXES.items():
+        fname = build_professor_pdf_filename(very_long_title, m)
+        assert fname.endswith(f"_{suffix}.pdf")
+        assert len(Path(fname).stem) <= 64
+        for bad in '<>:"/\\|?*':
+            assert bad not in fname
 
 
 def test_export_professor_lecture_pdf_via_images_multipage_and_themes(qapp, tmp_path) -> None:

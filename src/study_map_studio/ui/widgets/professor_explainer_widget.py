@@ -36,8 +36,8 @@ from qfluentwidgets import isDarkTheme
 from study_map_studio.ai_prompt.providers import AIProviderConfig, invoke_ai_provider
 from study_map_studio.core.coordinator import BackgroundWorker
 from study_map_studio.export.professor_pdf_exporter import (
+    build_professor_pdf_filename,
     export_professor_lecture_pdf,
-    sanitize_pdf_filename,
 )
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
@@ -731,7 +731,7 @@ class ProfessorExplainerWidget(QWidget):
         target = dest_path
         interactive = target is None
         if target is None:
-            default_name = f"GiaoSuAI_{sanitize_pdf_filename(focus_title)}.pdf"
+            default_name = build_professor_pdf_filename(focus_title, mode_id)
             default_file = self._ctx.paths.exports_dir / default_name
             selected, _ = QFileDialog.getSaveFileName(
                 self,
