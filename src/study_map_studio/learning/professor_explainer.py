@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from study_map_studio.learning.latex_html import (
     latex_expr_to_html,
@@ -177,6 +177,7 @@ def build_selection_prompt(
         "CÁCH TRẢ LỜI:\n"
         "- Đi thẳng vào trọng tâm đoạn được hỏi, trình bày ngắn gọn, mạch lạc bằng Markdown tiếng Việt.\n"
         "- Có thể dùng **in đậm**, danh sách gạch đầu dòng, blockquote > cho mẹo nhớ, và công thức KaTeX ($...$) nếu cần.\n"
+        "- Nếu sơ đồ cơ chế / luồng nhân quả giúp dễ hiểu hơn, vẽ thêm 1 sơ đồ SVG gọn trong block ```svg (<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 700 280\">, chữ tiếng Việt rõ nét); KHÔNG bịa URL ảnh web bên ngoài.\n"
         "- Tập trung giúp hiểu TẠI SAO và CÁCH SUY LUẬN, không chép lại lan man."
         f"{ctx_block}"
     )
@@ -261,6 +262,7 @@ def build_professor_prompt(
         f"{mode_info['instruction']}\n\n"
         "NGUYÊN TẮC BẮT BUỘC:\n"
         "- Trình bày bằng tiếng Việt học thuật rõ ràng, mạch lạc, sinh động bằng Markdown (dùng tiêu đề ##, ###, danh sách, bảng so sánh, blockquote > cho mẹo/bản chất, **in đậm** khái niệm chìa khóa).\n"
+        "- Khi cần trực quan hóa cơ chế, chu trình hoặc cấu trúc liên hệ, hãy vẽ 1 sơ đồ SVG tự chứa gọn đẹp bên trong block ```svg (<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 720 320\">, hộp bo góc, mũi tên và nhãn tiếng Việt tương phản cao); TUYỆT ĐỐI KHÔNG tự bịa đường dẫn ảnh http:// hay ![...](example.com).\n"
         "- Bám sát dữ kiện chuyên môn trong Mindmap; không bịa đặt công thức hay số liệu trái ngược tài liệu gốc.\n"
         "- Luôn trả lời câu hỏi ngầm: 'Vì sao lại như vậy?' và 'Làm sao suy ra ý này mà không cần học thuộc lòng?'.\n\n"
         f"NỘI DUNG MINDMAP CẦN GIẢNG:\n{serialized}{custom_block}"
@@ -331,8 +333,116 @@ def build_offline_understanding_guide(
     return "\n".join(lines)
 
 
-def _format_inline(text: str, is_dark: bool) -> str:
-    masked, math_htmls = replace_inline_math_with_placeholders(text, dark=is_dark)
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+[^)]*)?)\)")
+_HTML_IMG_RE = re.compile(r"<img\b([^>]*)/?>", re.IGNORECASE)
+_HTML_ATTR_SRC_RE = re.compile(r"""src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""", re.IGNORECASE)
+_HTML_ATTR_ALT_RE = re.compile(r"""alt\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\((https?://[^)\s]+)\)")
+
+
+def _clean_image_src(raw_src: str) -> str:
+    src = raw_src.strip()
+    if src.startswith("<") and ">" in src:
+        src = src[1 : src.find(">")].strip()
+    elif " " in src and not src.lower().startswith("data:"):
+        src = src.split(" ", 1)[0].strip().strip('"').strip("'")
+    return src
+
+
+def _extract_media_and_links_outside_code(
+    text: str,
+    *,
+    is_dark: bool,
+    image_collector: list[str] | None,
+) -> tuple[str, list[str]]:
+    """Replace Markdown `![alt](src)`, raw `<img>`, and links outside backticks with placeholders."""
+    link_fg = "#93C5FD" if is_dark else "#1D4ED8"
+    caption_fg = "#94A3B8" if is_dark else "#475569"
+    border = "#2E3440" if is_dark else "#CBD5E1"
+    media_htmls: list[str] = []
+
+    def _add_img(alt: str, raw_src: str) -> str:
+        src = _clean_image_src(raw_src)
+        if not src:
+            return html.escape(alt)
+        if image_collector is not None and src not in image_collector:
+            image_collector.append(src)
+        idx = len(media_htmls)
+        esc_src = html.escape(src, quote=True)
+        esc_alt = html.escape(alt.strip() or "Hình minh họa", quote=True)
+        cap_html = (
+            f'<div style="font-size:12px;color:{caption_fg};font-style:italic;margin-top:4px;">{esc_alt}</div>'
+            if alt.strip()
+            else ""
+        )
+        media_htmls.append(
+            f'<div style="margin:8px 0;text-align:center;">'
+            f'<img src="{esc_src}" alt="{esc_alt}" style="border:1px solid {border};border-radius:6px;"/>'
+            f"{cap_html}</div>"
+        )
+        return f"@@MEDIAIMG{idx}@@"
+
+    def _add_link(label: str, url: str) -> str:
+        idx = len(media_htmls)
+        esc_url = html.escape(url.strip(), quote=True)
+        esc_lbl = html.escape(label.strip())
+        media_htmls.append(
+            f'<a href="{esc_url}" style="color:{link_fg};text-decoration:underline;">{esc_lbl}</a>'
+        )
+        return f"@@MEDIAIMG{idx}@@"
+
+    def _process_chunk(chunk: str) -> str:
+        res = _MD_IMAGE_RE.sub(lambda m: _add_img(m.group(1), m.group(2)), chunk)
+
+        def _sub_raw_img(m: re.Match[str]) -> str:
+            attrs = m.group(1)
+            sm = _HTML_ATTR_SRC_RE.search(attrs)
+            if sm is None:
+                return m.group(0)
+            src = next((g for g in sm.groups() if g), "")
+            am = _HTML_ATTR_ALT_RE.search(attrs)
+            alt = next((g for g in am.groups() if g), "") if am else ""
+            return _add_img(alt, src)
+
+        res = _HTML_IMG_RE.sub(_sub_raw_img, res)
+        res = _MD_LINK_RE.sub(lambda m: _add_link(m.group(1), m.group(2)), res)
+        return res
+
+    out_parts: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        if text[pos] == "`":
+            ticks = 1
+            while pos + ticks < n and text[pos + ticks] == "`":
+                ticks += 1
+            fence = "`" * ticks
+            close = text.find(fence, pos + ticks)
+            if close >= 0:
+                out_parts.append(text[pos : close + ticks])
+                pos = close + ticks
+                continue
+        next_tick = text.find("`", pos)
+        chunk = text[pos:] if next_tick < 0 else text[pos:next_tick]
+        out_parts.append(_process_chunk(chunk))
+        if next_tick < 0:
+            break
+        pos = next_tick
+
+    return "".join(out_parts), media_htmls
+
+
+def _format_inline(
+    text: str,
+    is_dark: bool,
+    image_collector: list[str] | None = None,
+) -> str:
+    media_masked, media_htmls = _extract_media_and_links_outside_code(
+        text,
+        is_dark=is_dark,
+        image_collector=image_collector,
+    )
+    masked, math_htmls = replace_inline_math_with_placeholders(media_masked, dark=is_dark)
     escaped = html.escape(masked)
     code_bg = "#313244" if is_dark else "#E2E8F0"
     code_fg = "#F9E2AF" if is_dark else "#0F172A"
@@ -366,6 +476,8 @@ def _format_inline(text: str, is_dark: bool) -> str:
         rf'<em style="color:{em_fg};">\1</em>',
         escaped,
     )
+    for idx, replacement in enumerate(media_htmls):
+        escaped = escaped.replace(f"@@MEDIAIMG{idx}@@", replacement)
     for idx, replacement in enumerate(math_htmls):
         escaped = escaped.replace(f"@@MATH{idx}@@", replacement)
     for idx, replacement in enumerate(code_placeholders):
@@ -375,9 +487,32 @@ def _format_inline(text: str, is_dark: bool) -> str:
 
 def render_professor_html(markdown_text: str, dark: bool = False) -> str:
     """Render AI Professor Markdown explanations into clean, high-contrast HTML."""
+    rendered_html, _media = render_professor_html_with_media(markdown_text, dark=dark)
+    return rendered_html
+
+
+def render_professor_html_with_media(
+    markdown_text: str,
+    *,
+    dark: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Render Markdown + KaTeX + SVG/Images into HTML plus extracted media descriptors."""
     raw = (markdown_text or "").replace("\r\n", "\n").strip()
     if not raw:
         raw = "> Chưa có nội dung bài giảng."
+
+    svgs: dict[str, str] = {}
+    images: list[str] = []
+
+    def _register_svg(svg_xml: str, caption: str = "Sơ đồ minh họa") -> str:
+        uri = f"ai-svg://svg_{len(svgs)}"
+        svgs[uri] = svg_xml
+        esc_cap = html.escape(caption)
+        return (
+            f'<div style="margin:12px 0;text-align:center;">'
+            f'<img src="{uri}" alt="{esc_cap}"/>'
+            f"</div>"
+        )
 
     bg = "#181B24" if dark else "#FFFFFF"
     fg = "#E6EDF3" if dark else "#1E293B"
@@ -412,20 +547,42 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
         line = lines[i]
         stripped = line.strip()
 
-        # Fenced code block
+        # Fenced code or inline SVG diagram block
         if stripped.startswith("```"):
             close_lists()
-            code_lines: list[str] = []
+            fence_lang = stripped[3:].strip().lower()
+            raw_block_lines: list[str] = []
             i += 1
             while i < len(lines) and not lines[i].strip().startswith("```"):
-                code_lines.append(html.escape(lines[i]))
+                raw_block_lines.append(lines[i])
                 i += 1
-            out.append(
-                f'<pre style="background:{pre_bg};border:1px solid {border};border-radius:8px;'
-                f'padding:12px 14px;overflow-x:auto;font-family:Consolas,monospace;font-size:13px;line-height:1.5;">'
-                + "\n".join(code_lines)
-                + "</pre>"
-            )
+            raw_block = "\n".join(raw_block_lines)
+            if fence_lang == "svg" or (
+                not fence_lang and raw_block.lstrip().lower().startswith("<svg")
+            ):
+                out.append(_register_svg(raw_block))
+            else:
+                out.append(
+                    f'<pre style="background:{pre_bg};border:1px solid {border};border-radius:8px;'
+                    f'padding:12px 14px;overflow-x:auto;font-family:Consolas,monospace;font-size:13px;line-height:1.5;">'
+                    + "\n".join(html.escape(ln) for ln in raw_block_lines)
+                    + "</pre>"
+                )
+            i += 1
+            continue
+
+        # Raw standalone <svg ...>...</svg> block outside code fences
+        if stripped.lower().startswith("<svg"):
+            close_lists()
+            svg_lines: list[str] = [line]
+            if "</svg>" not in stripped.lower():
+                i += 1
+                while i < len(lines) and "</svg>" not in lines[i].lower():
+                    svg_lines.append(lines[i])
+                    i += 1
+                if i < len(lines):
+                    svg_lines.append(lines[i])
+            out.append(_register_svg("\n".join(svg_lines)))
             i += 1
             continue
 
@@ -498,7 +655,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             for h in headers:
                 tbl.append(
                     f'<th style="background:{th_bg};color:{fg};text-align:left;padding:8px 10px;'
-                    f'border:1px solid {border};font-weight:700;">{_format_inline(h, dark)}</th>'
+                    f'border:1px solid {border};font-weight:700;">{_format_inline(h, dark, images)}</th>'
                 )
             tbl.append("</tr></thead><tbody>")
             for r_idx, row in enumerate(rows):
@@ -508,7 +665,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
                     cell = row[c_idx] if c_idx < len(row) else ""
                     tbl.append(
                         f'<td style="padding:7px 10px;border:1px solid {border};vertical-align:top;">'
-                        f"{_format_inline(cell, dark)}</td>"
+                        f"{_format_inline(cell, dark, images)}</td>"
                     )
                 tbl.append("</tr>")
             tbl.append("</tbody></table>")
@@ -520,7 +677,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
         if hm:
             close_lists()
             lvl = len(hm.group(1))
-            text = _format_inline(hm.group(2).strip(), dark)
+            text = _format_inline(hm.group(2).strip(), dark, images)
             if lvl == 1:
                 out.append(
                     f'<h1 style="font-size:20px;color:{h1_fg};margin:6px 0 12px 0;'
@@ -543,7 +700,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             close_lists()
             quote_lines: list[str] = []
             while i < len(lines) and lines[i].strip().startswith(">"):
-                quote_lines.append(_format_inline(lines[i].strip().lstrip(">").strip(), dark))
+                quote_lines.append(_format_inline(lines[i].strip().lstrip(">").strip(), dark, images))
                 i += 1
             out.append(
                 f'<blockquote style="margin:10px 0;padding:10px 14px;background:{quote_bg};'
@@ -562,7 +719,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             if not in_ol:
                 out.append('<ol style="margin:6px 0 12px 0;padding-left:22px;">')
                 in_ol = True
-            out.append(f'<li style="margin:5px 0;">{_format_inline(om.group(2), dark)}</li>')
+            out.append(f'<li style="margin:5px 0;">{_format_inline(om.group(2), dark, images)}</li>')
             i += 1
             continue
 
@@ -575,7 +732,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             if not in_ul:
                 out.append('<ul style="margin:6px 0 12px 0;padding-left:22px;">')
                 in_ul = True
-            out.append(f'<li style="margin:5px 0;">{_format_inline(um.group(1), dark)}</li>')
+            out.append(f'<li style="margin:5px 0;">{_format_inline(um.group(1), dark, images)}</li>')
             i += 1
             continue
 
@@ -588,6 +745,7 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             if (
                 not nxt
                 or nxt.startswith(("#", ">", "```", "$$", "\\["))
+                or nxt.lower().startswith("<svg")
                 or re.match(r"^(\d+[.)]|[-*•●▸➤])\s+", nxt)
                 or re.match(r"^(-{3,}|\*{3,}|_{3,})$", nxt)
                 or ("|" in nxt and i + 1 < len(lines) and re.match(r"^\s*\|?[\s:\-|]+\|[\s:\-|]*$", lines[i + 1]))
@@ -597,13 +755,13 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
             i += 1
         out.append(
             '<p style="margin:0 0 10px 0;">'
-            + "<br/>".join(_format_inline(p, dark) for p in para_lines)
+            + "<br/>".join(_format_inline(p, dark, images) for p in para_lines)
             + "</p>"
         )
 
     close_lists()
     body = "\n".join(out)
-    return (
+    html_doc = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'></head>"
         f"<body style=\"background:{bg};color:{fg};font-family:'Segoe UI',Arial,sans-serif;"
         "font-size:14.5px;line-height:1.68;padding:12px 16px;margin:0;\">"
@@ -611,3 +769,4 @@ def render_professor_html(markdown_text: str, dark: bool = False) -> str:
         f"<div style='margin-top:16px;font-size:11.5px;color:{muted};'></div>"
         "</body></html>"
     )
+    return html_doc, {"svgs": svgs, "images": images}

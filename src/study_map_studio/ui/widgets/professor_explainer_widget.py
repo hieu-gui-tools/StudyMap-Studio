@@ -6,10 +6,14 @@ Helps learners grasp core mechanisms, causal chains, first-principles deduction
 
 from __future__ import annotations
 
+import base64
+import html as html_lib
+import re
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, Qt, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QMimeData, QPoint, Qt, QThreadPool, Signal
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -42,6 +46,10 @@ from study_map_studio.export.professor_pdf_exporter import (
     export_professor_lecture_pdf,
     resolve_pdf_export_dir,
 )
+from study_map_studio.learning.media_renderer import (
+    fetch_remote_image_bytes,
+    render_markdown_into_browser,
+)
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
     SELECTION_AI_PROMPTS,
@@ -49,13 +57,61 @@ from study_map_studio.learning.professor_explainer import (
     build_professor_prompt,
     build_selection_prompt,
     get_selection_prompt_spec,
-    render_professor_html,
 )
 from study_map_studio.services.mindmap_service import MindmapAggregate
 from study_map_studio.ui.context import AppContext
 from study_map_studio.ui.themes.app_theme import normalize_theme_name
 from study_map_studio.ui.widgets.adaptive_button import AdaptivePushButton
 from study_map_studio.ui.widgets.answer_overlay import AnswerOverlay
+
+_PASTE_HTML_IMG_RE = re.compile(
+    r"""<img\b[^>]*src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>""",
+    re.IGNORECASE,
+)
+_PASTE_HTML_ALT_RE = re.compile(r"""alt\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+
+
+class _RichPasteTextEdit(QPlainTextEdit):
+    """QPlainTextEdit that also accepts pasted clipboard images & HTML <img> tags as Markdown."""
+
+    def canInsertFromMimeData(self, source: QMimeData) -> bool:
+        return source.hasImage() or source.hasHtml() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        if source.hasImage():
+            raw_img = source.imageData()
+            qimg = raw_img if isinstance(raw_img, QImage) else QImage(raw_img)
+            if not qimg.isNull():
+                buf = QBuffer()
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                try:
+                    ok = qimg.save(buf, "PNG")
+                    raw_bytes = bytes(buf.data()) if ok else b""
+                finally:
+                    buf.close()
+                if raw_bytes:
+                    b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    self.insertPlainText(f"\n![Hình minh họa](data:image/png;base64,{b64})\n")
+                    return
+
+        text = source.text() or ""
+        if source.hasHtml() and "<img" in (source.html() or "").lower() and "![" not in text:
+            img_lines: list[str] = []
+            for m in _PASTE_HTML_IMG_RE.finditer(source.html()):
+                src = html_lib.unescape(next((g for g in m.groups() if g), "").strip())
+                if not src:
+                    continue
+                alt_m = _PASTE_HTML_ALT_RE.search(m.group(0))
+                alt = html_lib.unescape(
+                    next((g for g in alt_m.groups() if g), "Hình minh họa") if alt_m else "Hình minh họa"
+                )
+                img_lines.append(f"![{alt}]({src})")
+            if img_lines:
+                combined = (text.rstrip() + "\n\n" + "\n".join(img_lines) + "\n").lstrip()
+                self.insertPlainText(combined)
+                return
+
+        super().insertFromMimeData(source)
 
 
 class _PasteProfessorLectureDialog(QDialog):
@@ -67,16 +123,16 @@ class _PasteProfessorLectureDialog(QDialog):
         self.resize(700, 460)
         lay = QVBoxLayout(self)
         tip = QLabel(
-            "Dán nội dung bài giảng Markdown từ ChatGPT / Claude / Gemini / DeepSeek vào ô bên dưới.\n"
-            "Bài giảng sẽ được lưu bền vững gắn trực tiếp với Mindmap và chế độ đang chọn."
+            "Dán nội dung bài giảng Markdown (kèm sơ đồ SVG / ảnh dán trực tiếp từ Clipboard) "
+            "từ ChatGPT / Claude / Gemini / DeepSeek vào ô bên dưới."
         )
         tip.setWordWrap(True)
         tip.setObjectName("mutedLabel")
         lay.addWidget(tip)
 
-        self.editor = QPlainTextEdit()
+        self.editor = _RichPasteTextEdit()
         self.editor.setPlaceholderText(
-            "# Bản chất & Cơ chế gốc...\n\nDán toàn bộ câu trả lời của AI vào đây..."
+            "# Bản chất & Cơ chế gốc...\n\nDán toàn bộ câu trả lời hoặc ảnh của AI vào đây..."
         )
         lay.addWidget(self.editor, 1)
 
@@ -156,6 +212,9 @@ class ProfessorExplainerWidget(QWidget):
         self._answer_overlay: AnswerOverlay | None = None
         self._last_selected_text = ""
         self._last_selection_action_id = "explain_deep"
+        self._image_cache_dir = self._ctx.paths.cache_dir / "ai_images"
+        self._fetching_urls: set[str] = set()
+        self._disposed = False
 
         root_lay = QVBoxLayout(self)
         root_lay.setContentsMargins(10, 10, 10, 10)
@@ -388,11 +447,51 @@ class ProfessorExplainerWidget(QWidget):
 
     def _render_markdown(self, md_text: str) -> None:
         self._active_markdown = md_text
-        self.reader_view.setHtml(render_professor_html(md_text, dark=self._is_dark()))
+        self._render_reader_browser(md_text)
+
+    def _render_reader_browser(self, md_text: str) -> None:
+        _media, pending = render_markdown_into_browser(
+            self.reader_view,
+            md_text,
+            dark=self._is_dark(),
+            cache_dir=self._image_cache_dir,
+            max_width=640,
+        )
+        if pending:
+            to_fetch = [u for u in pending if u not in self._fetching_urls]
+            if to_fetch:
+                self._fetching_urls.update(to_fetch)
+                cdir = self._image_cache_dir
+                snap = md_text
+
+                def _task(_evt, _emit):
+                    fetched = 0
+                    for url in to_fetch:
+                        if fetch_remote_image_bytes(url, cache_dir=cdir) is not None:
+                            fetched += 1
+                    return fetched
+
+                worker = BackgroundWorker(_task)
+                worker.signals.finished.connect(
+                    lambda cnt, urls=to_fetch, md=snap: self._on_remote_images_ready(cnt, urls, md)
+                )
+                QThreadPool.globalInstance().start(worker)
+
+    def _on_remote_images_ready(self, fetched_count: int, urls: list[str], md_snap: str) -> None:
+        for u in urls:
+            self._fetching_urls.discard(u)
+        if not self._disposed and fetched_count > 0 and self._active_markdown == md_snap:
+            render_markdown_into_browser(
+                self.reader_view,
+                md_snap,
+                dark=self._is_dark(),
+                cache_dir=self._image_cache_dir,
+                max_width=640,
+            )
 
     def refresh_theme(self) -> None:
         dark = self._is_dark()
-        self.reader_view.setHtml(render_professor_html(self._active_markdown, dark=dark))
+        self._render_reader_browser(self._active_markdown)
         if self._answer_overlay is not None:
             self._answer_overlay.set_theme("dark" if dark else "light")
 
@@ -786,6 +885,7 @@ class ProfessorExplainerWidget(QWidget):
                 title=focus_title,
                 subtitle=subtitle,
                 dark=self._is_dark(),
+                cache_dir=self._image_cache_dir,
             )
         except Exception as exc:
             QApplication.restoreOverrideCursor()
@@ -894,6 +994,7 @@ class ProfessorExplainerWidget(QWidget):
             self._restoring_prefs = False
 
     def cleanup(self) -> None:
+        self._disposed = True
         self._ctx.coordinator.release_task(self._task_name)
         self._ctx.coordinator.release_task(self._selection_task_name)
         if self._answer_overlay is not None:
@@ -906,7 +1007,12 @@ class ProfessorExplainerWidget(QWidget):
         if self._answer_overlay is None:
             width = int(self._ctx.config.get("answer_overlay_width", 480) or 480)
             theme = "dark" if self._is_dark() else "light"
-            overlay = AnswerOverlay(width=width, theme=theme, parent=None)
+            overlay = AnswerOverlay(
+                width=width,
+                theme=theme,
+                cache_dir=self._image_cache_dir,
+                parent=None,
+            )
             overlay.width_changed.connect(
                 lambda w: self._ctx.config.set("answer_overlay_width", int(w), persist=True)
             )

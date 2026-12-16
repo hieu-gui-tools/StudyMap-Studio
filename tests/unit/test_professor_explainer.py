@@ -14,6 +14,7 @@ from study_map_studio.export.professor_pdf_exporter import (
     resolve_pdf_export_dir,
     sanitize_pdf_filename,
 )
+from study_map_studio.learning.media_renderer import render_markdown_into_browser
 from study_map_studio.learning.professor_explainer import (
     PROFESSOR_MODES,
     SELECTION_AI_PROMPTS,
@@ -21,6 +22,7 @@ from study_map_studio.learning.professor_explainer import (
     build_professor_prompt,
     build_selection_prompt,
     render_professor_html,
+    render_professor_html_with_media,
     serialize_mindmap_for_professor,
 )
 from study_map_studio.learning.structure_recall import render_feedback_html
@@ -375,3 +377,103 @@ def test_selection_prompts_and_answer_overlay(qtbot) -> None:
     overlay.slide_out(animated=False)
     assert overlay.isVisible() is False
     overlay.dispose()
+
+
+def test_render_inline_svg_base64_local_images_overlay_paste_and_pdf(
+    qtbot, app_ctx: AppContext, tmp_path: Path
+) -> None:
+    import base64
+
+    from PySide6.QtCore import QBuffer, QIODevice, QMimeData, QUrl
+    from PySide6.QtGui import QColor, QImage, QTextDocument
+    from PySide6.QtWidgets import QTextBrowser
+
+    from study_map_studio.ui.widgets.professor_explainer_widget import _RichPasteTextEdit
+
+    mm_id = _build_sample_mindmap(app_ctx)
+    agg = app_ctx.mindmap_service.load_mindmap(mm_id)
+    prof_prompt = build_professor_prompt(agg, mode="deep_mechanism")
+    assert "```svg" in prof_prompt
+    sel_prompt = build_selection_prompt("Cơ chế thông khí", topic_title="Hô hấp")
+    assert "```svg" in sel_prompt
+
+    # Create a real local PNG and base64 PNG URI
+    sample_png = QImage(40, 24, QImage.Format.Format_ARGB32)
+    sample_png.fill(QColor("#0B6E8C"))
+    local_png = tmp_path / "diagram_local.png"
+    assert sample_png.save(str(local_png), "PNG")
+
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    sample_png.save(buf, "PNG")
+    b64_str = base64.b64encode(bytes(buf.data())).decode("ascii")
+    buf.close()
+    data_uri = f"data:image/png;base64,{b64_str}"
+
+    md = (
+        "# Minh họa cơ chế\n\n"
+        "```svg\n"
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 140">\n'
+        '  <rect x="10" y="20" width="140" height="50" rx="8" fill="#DBEAFE" stroke="#1D4ED8"/>\n'
+        '  <text x="25" y="50" font-size="14" fill="#1E293B">Hít vào &amp; Co cơ</text>\n'
+        "</svg>\n"
+        "```\n\n"
+        f"![Ảnh Base64]({data_uri})\n\n"
+        f'<img src="{local_png.as_uri()}" alt="Ảnh cục bộ"/>\n'
+    )
+
+    html_out, media = render_professor_html_with_media(md, dark=False)
+    assert "ai-svg://svg_0" in html_out
+    assert "ai-svg://svg_0" in media["svgs"]
+    assert data_uri in media["images"]
+    assert local_png.as_uri() in media["images"]
+
+    browser = QTextBrowser()
+    qtbot.addWidget(browser)
+    _m, pending = render_markdown_into_browser(
+        browser,
+        md,
+        dark=False,
+        cache_dir=tmp_path / "img_cache",
+    )
+    assert pending == []
+
+    doc = browser.document()
+    for res_uri in ("ai-svg://svg_0", data_uri, local_png.as_uri()):
+        res = doc.resource(QTextDocument.ResourceType.ImageResource, QUrl(res_uri))
+        assert isinstance(res, QImage)
+        assert not res.isNull() and res.width() > 0
+
+    overlay = AnswerOverlay(width=480, theme="dark", cache_dir=tmp_path / "img_cache")
+    qtbot.addWidget(overlay)
+    overlay.render_markdown(md)
+    ov_svg = overlay.viewer.document().resource(
+        QTextDocument.ResourceType.ImageResource, QUrl("ai-svg://svg_0")
+    )
+    assert isinstance(ov_svg, QImage) and not ov_svg.isNull()
+    overlay.dispose()
+
+    # Verify PDF export renders pages cleanly with SVG + PNG embedded
+    out_pdf, pages = export_professor_lecture_pdf(
+        md,
+        tmp_path / "lecture_with_svg.pdf",
+        title="Sơ đồ minh họa",
+        dark=False,
+        dpi=150,
+    )
+    assert pages >= 1 and out_pdf.is_file()
+
+    # Verify rich paste handles clipboard QImage and HTML <img> tags
+    paste_ed = _RichPasteTextEdit()
+    qtbot.addWidget(paste_ed)
+    mime_img = QMimeData()
+    mime_img.setImageData(sample_png)
+    paste_ed.insertFromMimeData(mime_img)
+    assert "![Hình minh họa](data:image/png;base64," in paste_ed.toPlainText()
+
+    paste_ed.clear()
+    mime_html = QMimeData()
+    mime_html.setText("Giải thích nhanh")
+    mime_html.setHtml(f'<p>Giải thích nhanh</p><img src="{local_png.as_uri()}" alt="Sơ đồ tim"/>')
+    paste_ed.insertFromMimeData(mime_html)
+    assert f"![Sơ đồ tim]({local_png.as_uri()})" in paste_ed.toPlainText()

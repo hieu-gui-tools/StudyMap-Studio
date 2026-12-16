@@ -11,7 +11,8 @@ import fitz
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QTextDocument
 
-from study_map_studio.learning.professor_explainer import render_professor_html
+from study_map_studio.learning.media_renderer import register_media_on_document
+from study_map_studio.learning.professor_explainer import render_professor_html_with_media
 
 _A4_WIDTH_PT = 595.28
 _A4_HEIGHT_PT = 841.89
@@ -97,8 +98,9 @@ def render_lecture_page_images(
     subtitle: str = "",
     dark: bool = False,
     dpi: int = 200,
+    cache_dir: Path | None = None,
 ) -> list[QImage]:
-    """Render styled Professor Markdown into high-DPI A4 portrait QImage pages."""
+    """Render styled Professor Markdown (with KaTeX & SVG/images) into high-DPI A4 QImage pages."""
     clamped_dpi = max(120, min(300, int(dpi)))
     page_w = int(round(8.2677 * clamped_dpi))
     page_h = int(round(11.6929 * clamped_dpi))
@@ -118,10 +120,13 @@ def render_lecture_page_images(
     line_col = "#2E3440" if dark else "#CBD5E1"
     accent = "#89B4FA" if dark else "#1D4ED8"
 
+    html_str, media = render_professor_html_with_media(markdown_text, dark=dark)
     doc = QTextDocument()
     doc.setDefaultFont(QFont("Segoe UI", 10))
     doc.setDocumentMargin(8.0)
-    doc.setHtml(render_professor_html(markdown_text, dark=dark))
+    register_media_on_document(doc, media, max_width=640, dark=dark, cache_dir=cache_dir)
+    doc.setHtml(html_str)
+    register_media_on_document(doc, media, max_width=640, dark=dark, cache_dir=cache_dir)
     doc.setPageSize(QSizeF(logical_w, logical_h))
     page_count = max(1, doc.pageCount())
 
@@ -220,6 +225,7 @@ def export_professor_lecture_pdf(
     subtitle: str = "",
     dark: bool = False,
     dpi: int = 200,
+    cache_dir: Path | None = None,
 ) -> tuple[Path, int]:
     """Export an AI Professor lecture by rendering pages to images and assembling an A4 PDF."""
     dest = Path(dest_path)
@@ -230,6 +236,7 @@ def export_professor_lecture_pdf(
         subtitle=subtitle,
         dark=dark,
         dpi=dpi,
+        cache_dir=cache_dir,
     )
 
     tmp_path = dest.with_name(f".tmp_{os.getpid()}_{uuid.uuid4().hex[:6]}.pdf")

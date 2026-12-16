@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QThreadPool, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,7 +20,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from study_map_studio.learning.professor_explainer import render_professor_html
+from study_map_studio.core.coordinator import BackgroundWorker
+from study_map_studio.learning.media_renderer import (
+    fetch_remote_image_bytes,
+    render_markdown_into_browser,
+)
 
 
 class _HorizontalResizeGrip(QWidget):
@@ -76,6 +81,7 @@ class AnswerOverlay(QWidget):
         *,
         width: int = 480,
         theme: str = "light",
+        cache_dir: Path | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -89,10 +95,12 @@ class AnswerOverlay(QWidget):
 
         self._overlay_width = self._clamp_width(width)
         self._theme = "dark" if str(theme).lower() == "dark" else "light"
+        self._cache_dir = cache_dir
         self._anim: QPropertyAnimation | None = None
         self._disposed = False
         self._active_markdown = ""
         self._last_prompt = ""
+        self._fetching_urls: set[str] = set()
 
         self._build_ui()
         self.set_theme(self._theme)
@@ -331,9 +339,7 @@ class AnswerOverlay(QWidget):
             """
         )
         if self._active_markdown:
-            self.viewer.setHtml(
-                render_professor_html(self._active_markdown, dark=(self._theme == "dark"))
-            )
+            self._apply_rendered_markdown(self._active_markdown)
 
     def target_screen_geometry(self) -> QRect:
         sc = QGuiApplication.screenAt(QCursor.pos()) or self.screen() or QGuiApplication.primaryScreen()
@@ -466,9 +472,49 @@ class AnswerOverlay(QWidget):
     def render_markdown(self, markdown_text: str) -> None:
         self._progress.setVisible(False)
         self._active_markdown = markdown_text
-        self.viewer.setHtml(
-            render_professor_html(markdown_text, dark=(self._theme == "dark"))
+        self._apply_rendered_markdown(markdown_text)
+
+    def _apply_rendered_markdown(self, markdown_text: str) -> None:
+        max_w = max(280, self._overlay_width - 44)
+        _media, pending = render_markdown_into_browser(
+            self.viewer,
+            markdown_text,
+            dark=(self._theme == "dark"),
+            cache_dir=self._cache_dir,
+            max_width=max_w,
         )
+        if pending and self._cache_dir is not None:
+            to_fetch = [u for u in pending if u not in self._fetching_urls]
+            if to_fetch:
+                self._fetching_urls.update(to_fetch)
+                cdir = self._cache_dir
+                snap = markdown_text
+
+                def _task(_evt, _emit):
+                    fetched = 0
+                    for url in to_fetch:
+                        if fetch_remote_image_bytes(url, cache_dir=cdir) is not None:
+                            fetched += 1
+                    return fetched
+
+                worker = BackgroundWorker(_task)
+                worker.signals.finished.connect(
+                    lambda cnt, urls=to_fetch, md=snap: self._on_remote_images_ready(cnt, urls, md)
+                )
+                QThreadPool.globalInstance().start(worker)
+
+    def _on_remote_images_ready(self, fetched_count: int, urls: list[str], md_snap: str) -> None:
+        for u in urls:
+            self._fetching_urls.discard(u)
+        if not self._disposed and fetched_count > 0 and self._active_markdown == md_snap:
+            max_w = max(280, self._overlay_width - 44)
+            render_markdown_into_browser(
+                self.viewer,
+                md_snap,
+                dark=(self._theme == "dark"),
+                cache_dir=self._cache_dir,
+                max_width=max_w,
+            )
 
     def show_error(self, message: str) -> None:
         self._progress.setVisible(False)
